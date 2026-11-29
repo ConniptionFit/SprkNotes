@@ -9,6 +9,7 @@
   import SourceButton from "../SourceButton.svelte";
   import type { DownloadProgress, Line, ModelStatus, Phase, Status } from "../types";
   import { CLOCK_START, elapsed, hms, hold, run, type Clock } from "./clock";
+  import { createKeepAlive } from "./keepAlive";
 
   let api: Backend | null = null;
   let screen = $state<"live" | "settings">("live");
@@ -41,6 +42,26 @@
   const loadingText = $derived(
     phase.phase === "loading" ? `Loading ${phase.model ?? "the model"}…` : phase.phase === "ending" ? "Saving the transcript…" : "",
   );
+
+  // Keep the microphone alive with the screen off, and the screen on while lines are coming in.
+  const keepAlive = createKeepAlive();
+  $effect(() => keepAlive.set(status !== "ready", status === "transcribing"));
+  function onVisible() {
+    if (document.visibilityState === "visible") keepAlive.refresh();
+  }
+
+  // The Back gesture closes Settings instead of leaving the app.
+  function openSettings() {
+    history.pushState({ settings: true }, "");
+    screen = "settings";
+  }
+  function closeSettings() {
+    if (history.state?.settings) history.back();
+    else screen = "live";
+  }
+  function onPop() {
+    screen = "live";
+  }
 
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   function say(text: string) {
@@ -109,6 +130,7 @@
     offs.forEach((off) => off());
     clearInterval(ticker);
     clearTimeout(noticeTimer);
+    keepAlive.set(false, false);
   });
 
   async function start() {
@@ -168,19 +190,22 @@
   ];
 </script>
 
+<svelte:window onpopstate={onPop} />
+<svelte:document onvisibilitychange={onVisible} />
+
 <div class="phone">
   <header class="top">
     {#if screen === "live"}
       <label for="session-name" class="hidden">Session name</label>
       <input id="session-name" class="name" placeholder="Name this session" bind:value={name} onchange={onName} autocomplete="off" />
     {:else}
-      <button class="ib" aria-label="Back" onclick={() => (screen = "live")}>
+      <button class="ib" aria-label="Back" onclick={closeSettings}>
         <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4L6.5 10l6 6" /></svg>
       </button>
       <h1>Settings</h1>
     {/if}
     {#if screen === "live"}
-      <button class="ib" aria-label="Settings" onclick={() => (screen = "settings")}>
+      <button class="ib" aria-label="Settings" onclick={openSettings}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" /></svg>
       </button>
     {/if}
@@ -274,6 +299,9 @@
     background: var(--bg);
     color: var(--text);
     padding-top: max(env(safe-area-inset-top, 0px), 24px);
+    /* Landscape: stay clear of the camera cut-out and the rounded corners. */
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
     overflow: hidden;
   }
   .hidden { position: absolute; left: -9999px; }
@@ -285,7 +313,8 @@
   .ib svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .ib:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-  .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 0 16px 12px; overscroll-behavior: contain; }
+  /* Large phones in landscape: lines stop at an easy reading width instead of crossing the whole screen. */
+  .lines { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; padding: 0 16px 12px; overscroll-behavior: contain; width: 100%; max-width: 760px; margin-inline: auto; box-sizing: border-box; }
   .lines > :first-child { margin-top: auto; }
   .empty { margin: auto; text-align: center; color: var(--muted); font-size: 15px; padding: 0 24px; }
   .msg { display: flex; flex-direction: column; align-items: flex-start; }
@@ -318,7 +347,7 @@
   .round svg { width: 20px; height: 20px; fill: currentColor; }
   button:disabled { opacity: 0.55; }
 
-  .settings { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 20px max(env(safe-area-inset-bottom, 0px), 20px); }
+  .settings { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 20px max(env(safe-area-inset-bottom, 0px), 20px); width: 100%; max-width: 760px; margin-inline: auto; box-sizing: border-box; }
   .sec { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 18px 4px 6px; }
   .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; }
   .set { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; min-height: 56px; border-top: 1px solid var(--border); flex-wrap: wrap; }

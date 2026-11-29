@@ -45,7 +45,12 @@ Nothing to create: releases are built and published by GitHub Actions with the b
 
 1. **Allow Actions to write.** Repository, Settings, Actions, General, Workflow permissions: **Read and write permissions**.
 2. **Set your work laptop to the alpha channel:** Settings, Updates, Release channel, Alpha.
-3. **Optional, only when you start signing updates:** the signing key lives in your 1Password agent, which a hosted runner cannot reach, so
+3. **Android signing key (once, before the first APK).** Phones accept an APK as an update only if it is signed with the same key as the
+   one installed, so the key is created once and kept as four repository secrets (Settings, Secrets and variables, Actions):
+   `ANDROID_KEYSTORE_B64` (the `.jks` file, base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`.
+   Keep a private backup of the key file: if it is lost, every phone must uninstall SprkNotes before it can take a new build.
+   Never commit it. Without the secrets the Release workflow skips the APK, warns, and still publishes the Windows release.
+4. **Optional, only when you start signing updates:** the signing key lives in your 1Password agent, which a hosted runner cannot reach, so
    until then manifests are unsigned (fine for pilot builds). Signing is a 1.0 gate (hard rule 14).
 
 ## Ship an alpha (every fix or feature batch)
@@ -56,7 +61,9 @@ Alpha is cheap on purpose. Do it as often as you want testers to have something 
    Release workflow because the tag push does.) It picks the next number (`0.2.0-alpha.3`), bumps the version, commits
    `chore(release): v0.2.0-alpha.3`, tags, and pushes.
 2. **CI does the rest.** The **Release** workflow checks the tag, runs the tests on that exact commit, builds the x64 and ARM64 apps, MSIs, MSIX
-   bundle, portable zip and update manifest natively on Windows runners (`scripts/release.ps1`), creates a draft release with notes (the
+   bundle, portable zip and update manifest natively on Windows runners (`scripts/release.ps1`), builds the signed Android APK for arm64 phones
+   (`SprkNotes_<version>_arm64.apk` and its `.sha256`, with a version code that rises with every alpha, `scripts/android-version-code.sh`),
+   creates a draft release with notes (the
    CHANGELOG bullets added since the last release, plus the commit list) and publishes it. `publish` refuses to go live unless
    `update-manifest.json` and `SHA256SUMS.txt` are attached. A failed run can be re-run, or started again from Actions, **Release**, with the tag.
 3. **Test.** Your laptop updates itself (Settings, Check for updates), or run `install.ps1 -Channel alpha`. Work through the
@@ -115,6 +122,7 @@ Never delete a tag or re-upload files to a published version: checksums in `upda
 | Draft, upload, publish, yank | `scripts/publish-release.sh` (GitHub: the `gh` CLI, `GH_TOKEN` in CI; Forgejo: the same script) |
 | Verify and draft on tag push | `.github/workflows/release.yml` |
 | Windows build | `scripts/release.ps1`, run by the Release workflow (or by hand on a Windows PC) |
+| Android APK | The `android` job in the Release workflow; version code `scripts/android-version-code.sh`; 16 KB check `scripts/check-android-16k.sh`; install steps in [android.md](android.md) |
 | Update manifest, channels | `docs/deployment.md`, ADR-011 |
 
 GitHub limits to remember: 2 GB per file. File names are published as they are (no suffix tricks).

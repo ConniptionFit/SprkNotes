@@ -35,8 +35,14 @@ It installs for you only, in `%LocalAppData%\Programs\SprkNotes`, adds **SprkNot
 - **Managed installs for a team or company:** use the [deployment form](https://conniptionfit.github.io/SprkNotes/) to build the lock and install scripts, then follow [Deployment](docs/deployment.md#admin-deployment-form). Whole-PC installs, locked channel and source, forced or disabled updates and the silent update task are in [Deployment](docs/deployment.md#updates-channels-and-locking).
 - Other ways (portable zip, MSI, MSIX, Linux): [Install](docs/install.md).
 
-## Android (in development)
-An Android version for Samsung Galaxy and other arm64 phones is being built in this repository. There is no release yet. Requirements, the planned MDM install, and how to build a test APK: [Android](docs/android.md).
+## Install (Android, alpha)
+A signed APK for 64-bit Arm phones (tuned for the Google Pixel 11 Pro XL) comes with every alpha release.
+
+1. On the phone, open the [Releases page](https://github.com/ConniptionFit/SprkNotes/releases) and pick the newest release marked **Pre-release**.
+2. Under **Assets**, tap `SprkNotes_<version>_arm64.apk`, then open the download and allow installs from that app when Android asks.
+3. Open SprkNotes, allow the microphone and notifications, and tap **Download** to get the speech model once (about 480 MB, use Wi-Fi).
+
+A phone hears its microphone only: no Others or speaker names, and no Outlook or Teams naming. Full steps, fixes and the list of what differs from Windows: [Android](docs/android.md).
 
 ## What it does
 - **Me and Others.** Your mic is labeled `Me`. Everyone you hear through the speakers is `Others`, or a name on a confirmed 1:1 call. When unsure, it says `Others` and never guesses.
@@ -61,7 +67,7 @@ Pre-release (0.0.1, pilot builds are on the Releases page). Built so far: transc
 | **[Deployment form](https://conniptionfit.github.io/SprkNotes/)** | **Admins: build the lock and install scripts in your browser** |
 | [Features and usage](docs/features.md) | Everything the app does, with screenshots |
 | [Install](docs/install.md) | Installing on one PC: portable zip, MSI, MSIX, Linux, models, uninstall |
-| [Android](docs/android.md) | The phone app (in development): requirements, planned MDM install, test builds |
+| [Android](docs/android.md) | The phone app (alpha): download and install the APK, what a phone can do, MDM install, test builds |
 | [Moving or forking](docs/forking.md) | Moving to another repository (such as a corporate GitHub) or forking an edition |
 | [Deployment](docs/deployment.md) | Intune, GPO, SCCM, RMM as SYSTEM, registry policy, updates and channels |
 | [Enterprise install research](docs/enterprise-install-research.md) | Installer and update options compared, with recommendations |

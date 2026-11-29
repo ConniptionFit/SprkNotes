@@ -1,7 +1,9 @@
 name: Release
 # Runs when a release tag is pushed (scripts/cut-release.sh, or the "Cut release" workflow, pushes it).
 # It checks the tag, re-runs the tests on exactly that commit, builds every Windows artifact natively
-# (scripts/release.ps1, unsigned for now), and publishes the GitHub release with the update manifest.
+# (scripts/release.ps1, unsigned for now), builds the signed Android APK for arm64 phones, and publishes
+# the GitHub release with the update manifest. The APK is a separate job: if it fails the Windows release
+# still goes out (without the APK), so a phone problem never blocks the laptop channel.
 # Nothing is visible to the app's update check until the release is published at the end.
 on:
   push:
@@ -79,8 +81,94 @@ jobs:
             !dist/stage/**
           if-no-files-found: error
 
+  android:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # A failure here must not stop the Windows release (see the publish job).
+    continue-on-error: true
+    env:
+      # Build the app's own native library for 16 KB memory pages, which current Pixel phones can use.
+      CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Rust toolchain
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal -t aarch64-linux-android
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Android NDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version '^2' --locked
+      - name: Speech engine libraries
+        run: |
+          bash scripts/fetch-sherpa.sh android-arm64
+          echo "SHERPA_ONNX_LIB_DIR=$(bash scripts/fetch-sherpa.sh --print android-arm64)" >> "$GITHUB_ENV"
+          bash scripts/check-android-16k.sh "$(bash scripts/fetch-sherpa.sh --print android-arm64)"
+      - name: UI dependencies
+        working-directory: app/ui
+        run: npm ci
+      # The signing key is a set of repository secrets (docs/releasing.md, "Android signing key").
+      # Every release must be signed with the same key, or phones refuse to update in place.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::Android signing secrets are missing (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). No APK is built."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/sprknotes-release.jks"
+          {
+            echo "SPRK_KEYSTORE_FILE=$RUNNER_TEMP/sprknotes-release.jks"
+            echo "SPRK_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "SPRK_KEY_ALIAS=$KEY_ALIAS"
+            echo "SPRK_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+      - name: Build the signed release APK
+        working-directory: app
+        run: |
+          code=$(../scripts/android-version-code.sh "${TAG#v}")
+          echo "versionCode $code"
+          cargo tauri android build --apk --target aarch64 --ci --config "{\"bundle\":{\"android\":{\"versionCode\":$code}}}"
+      - name: Check, name and checksum the APK
+        run: |
+          apk=$(find app/src-tauri/gen/android -name '*release*.apk' | head -1)
+          [ -n "$apk" ] || { echo "::error::no release APK was built"; exit 1; }
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose --print-certs "$apk" | tee signer.txt
+          grep -q 'Verified using v2 scheme.*true\|Verified using v3 scheme.*true' signer.txt || { echo "::error::APK is not signed"; exit 1; }
+          bash scripts/check-android-16k.sh "$apk"
+          mkdir -p android-dist
+          out="android-dist/SprkNotes_${TAG#v}_arm64.apk"
+          cp "$apk" "$out"
+          (cd android-dist && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+          cat "$out.sha256"
+          ls -l android-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-dist
+          path: android-dist/*
+          if-no-files-found: error
+
   publish:
-    needs: windows
+    needs: [windows, android]
+    # Publish the Windows release even when the Android job failed or was skipped.
+    if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,8 +177,11 @@ jobs:
           fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
-          name: dist
+          pattern: '*dist'
+          merge-multiple: true
           path: dist
+      - name: Android APK status
+        run: ls dist/*.apk >/dev/null 2>&1 && echo "APK attached" || echo "::warning::No Android APK was built for $TAG (see the android job). The Windows release is published without it."
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
