@@ -25,6 +25,20 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // Release signing comes from the environment, so the key never lives in the repository: the
+    // Release workflow decodes it from repository secrets (docs/releasing.md). With nothing set the
+    // release build stays unsigned, which is what the CI size check uses.
+    val keystore = System.getenv("SPRK_KEYSTORE_FILE")
+    if (!keystore.isNullOrEmpty()) {
+        signingConfigs {
+            create("sprk") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("SPRK_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SPRK_KEY_ALIAS")
+                keyPassword = System.getenv("SPRK_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +53,7 @@ android {
             }
         }
         getByName("release") {
+            if (!keystore.isNullOrEmpty()) signingConfig = signingConfigs.getByName("sprk")
             optimization {
                enable = true
             }

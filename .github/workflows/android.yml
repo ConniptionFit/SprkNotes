@@ -18,6 +18,8 @@ concurrency:
   cancel-in-progress: true
 env:
   CARGO_TERM_COLOR: always
+  # Build the app's own native library for 16 KB memory pages, which current Pixel phones can use.
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS: '-C link-arg=-Wl,-z,max-page-size=16384'
 jobs:
   debug-apk:
     name: debug APK (arm64)
@@ -79,3 +81,4 @@ jobs:
           cargo tauri android build --apk --target aarch64 --ci
           find src-tauri/gen/android -name '*.apk' -exec ls -l {} \;
           find src-tauri/gen/android -name '*release*.apk' -exec unzip -l {} 'lib/*' \;
+          find src-tauri/gen/android -name '*release*.apk' -exec ../scripts/check-android-16k.sh {} \;
