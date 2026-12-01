@@ -15,6 +15,9 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
+/// About what the loaded default model holds (see the module note).
+const WARM_MB: u64 = 1_000;
+
 type Waiter = Sender<Result<LoadedEngine, String>>;
 
 enum Slot {
@@ -95,6 +98,25 @@ impl Warm {
         drop(slot);
         self.spawn_load(key, threads);
         Ok((label, EngineSource::Loading(rx)))
+    }
+
+    /// Memory (MB) that `release` would give back right now: about 1 GB when the model is loaded.
+    pub fn reclaimable_mb(&self) -> u64 {
+        match &*self.lock() {
+            Slot::Ready { .. } => WARM_MB,
+            _ => 0,
+        }
+    }
+
+    /// Unload the warm model to free its memory, for the assistant between sessions. Only call
+    /// when no session runs. The next Start (or `ensure`) loads it again. True if it freed any.
+    pub fn release(&self) -> bool {
+        let mut slot = self.lock();
+        if matches!(&*slot, Slot::Ready { .. }) {
+            *slot = Slot::Empty;
+            return true;
+        }
+        false
     }
 
     /// Load in the background unless the current model is loaded or loading already. Waits
@@ -195,6 +217,6 @@ pub fn ensure(app: &AppHandle) {
         });
 }
 
-fn session_running(app: &AppHandle) -> bool {
+pub fn session_running(app: &AppHandle) -> bool {
     app.state::<crate::AppState>().busy()
 }

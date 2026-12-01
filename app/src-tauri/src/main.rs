@@ -581,7 +581,8 @@ fn main() -> anyhow::Result<()> {
             shell::init(app.handle())?;
             model_download::launch_check(app.handle().clone(), policy());
             updater::launch_check(app.handle().clone(), policy());
-            app.state::<assistant::Assistant>().start_idle_timer();
+            app.state::<assistant::Assistant>()
+                .start_idle_timer(app.handle().clone());
             mic_watch::start(app.handle().clone());
             retention::start(app.handle().clone());
             // Instant Start: check the speed if needed, then load the model in the background.

@@ -16,11 +16,15 @@ use sprk_assistant::service::{Status, UserSettings};
 use sprk_assistant::view::{hms, Line, Note};
 use sprk_pipeline::host::UiLine;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 
 pub struct Assistant {
     rt: Arc<Runtime>,
+    /// Set when the warm transcription model was released to make room; it is loaded again once
+    /// the assistant has unloaded.
+    rewarm: Arc<AtomicBool>,
 }
 
 fn helper_path() -> PathBuf {
@@ -64,6 +68,18 @@ fn available_mb() -> u64 {
     }
 }
 
+/// Free memory plus what the assistant can have by unloading the warm transcription model.
+/// Between sessions that model is idle (it only stays loaded for an instant Start), so its
+/// memory counts as available; during a session it does not.
+fn usable_mb(app: &AppHandle) -> u64 {
+    let extra = if crate::warm::session_running(app) {
+        0
+    } else {
+        app.state::<crate::warm::Warm>().reclaimable_mb()
+    };
+    available_mb() + extra
+}
+
 impl Assistant {
     pub fn new() -> Self {
         let helper = helper_path();
@@ -78,6 +94,7 @@ impl Assistant {
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
         Self {
             rt: Arc::new(Runtime::new(spawn, packs, cores)),
+            rewarm: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -115,11 +132,16 @@ impl Assistant {
     }
 
     /// Unloads the helper after the idle delay. Started once from `setup`.
-    pub fn start_idle_timer(&self) {
+    pub fn start_idle_timer(&self, app: AppHandle) {
         let rt = Arc::clone(&self.rt);
+        let rewarm = Arc::clone(&self.rewarm);
         std::thread::spawn(move || loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             rt.idle_tick(&crate::policy());
+            // The assistant gave its memory back: bring the transcription model back too.
+            if !rt.is_loaded() && rewarm.swap(false, Ordering::SeqCst) {
+                crate::warm::ensure(&app);
+            }
         });
         // The Rolling feature: one short catch-up per ten minutes of meeting, only if chosen.
         let rt = Arc::clone(&self.rt);
@@ -172,10 +194,10 @@ fn tier_name(t: Tier) -> String {
 }
 
 #[tauri::command]
-pub fn assistant_status(state: State<Assistant>) -> StatusPayload {
+pub fn assistant_status(app: AppHandle, state: State<Assistant>) -> StatusPayload {
     let policy = crate::policy();
     let can_download = policy.model_download != Some(false);
-    let (st, eff) = state.rt.status(&policy, available_mb(), can_download);
+    let (st, eff) = state.rt.status(&policy, usable_mb(&app), can_download);
     let (s, locked, dl, model) = match &st {
         Status::Off { locked } => ("off", *locked, false, None),
         Status::NoModel { can_download } => ("noModel", false, *can_download, None),
@@ -423,15 +445,27 @@ fn answer_like(state: &'static str, text: Option<String>, cites: Vec<u64>) -> Re
 /// One entry point for every feature, so the UI bridge stays small. Heavy work runs off the UI thread.
 #[tauri::command]
 pub async fn assistant_run(app: AppHandle, request: Request) -> Result<Response, String> {
-    tauri::async_runtime::spawn_blocking(move || run_blocking(&app.state::<Assistant>(), request))
-        .await
-        .map_err(|_| "failed".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        run_blocking(&app, &app.state::<Assistant>(), request)
+    })
+    .await
+    .map_err(|_| "failed".to_string())?
 }
 
-fn run_blocking(state: &Assistant, request: Request) -> Result<Response, String> {
+fn run_blocking(app: &AppHandle, state: &Assistant, request: Request) -> Result<Response, String> {
     let policy = crate::policy();
     let rt = &state.rt;
-    let mb = available_mb();
+    let mut mb = available_mb();
+    // Not enough free memory between sessions: unload the idle transcription model first. It is
+    // loaded again after the assistant unloads, or at the next Start.
+    if !rt.is_loaded()
+        && !crate::warm::session_running(app)
+        && matches!(rt.status(&policy, mb, false).0, Status::NotEnoughMemory)
+        && app.state::<crate::warm::Warm>().release()
+    {
+        state.rewarm.store(true, Ordering::SeqCst);
+        mb = available_mb();
+    }
     let feats = rt.effective(&policy).features;
     let go = |r: Result<Response, sprk_assistant::runtime::RunError>| r.map_err(err_code);
     match request {

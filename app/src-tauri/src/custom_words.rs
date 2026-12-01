@@ -53,7 +53,9 @@ pub fn apply_source(source: EngineSource, words: Vec<String>) -> EngineSource {
         EngineSource::Loading(rx) => {
             let (tx, out) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let got = rx.recv().unwrap_or_else(|_| Err("model load stopped".into()));
+                let got = rx
+                    .recv()
+                    .unwrap_or_else(|_| Err("model load stopped".into()));
                 let _ = tx.send(got.map(|loaded| {
                     let (engine, last) = apply(loaded.engine, &words);
                     note(last);
