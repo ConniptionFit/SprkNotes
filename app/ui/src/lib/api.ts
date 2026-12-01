@@ -1,5 +1,5 @@
 import type { CustomWords, ManagedPrefs, Retention, SaveLocation } from "./types";
-import type { AppUpdateInfo, AppUpdateProgress, AppUpdateStatus, AssistantRequest, AssistantModelStatus, AssistantResponse, AssistantStatus, Caption, DownloadProgress, ExportFormat, LibraryEntry, Line, ModelStatus, Phase, Source, SpeedStatus, Status, Summarized, TranscriptView, UpdateInfo } from "./types";
+import type { AppUpdateInfo, AppUpdateProgress, AppUpdateStatus, AssistantRequest, AssistantModelStatus, AssistantResponse, AssistantStatus, Caption, DownloadProgress, ExportFormat, LibraryEntry, HomeMeeting, Line, ModelStatus, Phase, Source, SpeedStatus, Status, Summarized, TranscriptView, UpdateInfo } from "./types";
 import { asAsk, NO_ASK, type MicAsk } from "./micAsk";
 
 /** Typed surface between the UI and the Rust side. Every command has a matching Tauri command. */
@@ -92,6 +92,8 @@ export interface Backend {
   libraryExport(path: string, format: ExportFormat): Promise<string>;
   /** Newest transcript, or null when there is none yet. */
   latestTranscript(): Promise<LibraryEntry | null>;
+  /** Today's meetings for the Home tiles; empty when Outlook is not available. */
+  todaysMeetings(): Promise<HomeMeeting[]>;
   /**
    * Hand a transcript to the Claude or Copilot desktop app. With no target: one app installed is
    * used, none copies the prompt and shows the file, and both come back as `choose`.
@@ -189,6 +191,8 @@ async function tauri(): Promise<Backend> {
     setCustomWords: (words) => invoke("custom_words_set", { words }),
     libraryExport: (path, format) => invoke("library_export", { path, format }),
     latestTranscript: () => invoke("latest_transcript"),
+    // Not wired to Outlook yet: a missing command reads as "no calendar", so no tiles show.
+    todaysMeetings: () => invoke<HomeMeeting[]>("todays_meetings").catch(() => []),
     summarize: (path, target) => invoke("summarize", { path, target }),
     libraryFolders: () => invoke("library_folders"),
     libraryRename: (path, title) => invoke("library_rename", { path, title }),
@@ -522,6 +526,14 @@ export function mockBackend(): Backend {
     },
     libraryExport: async (path, format) => `${path.split("/").pop()?.replace(/\.md$/, "")}.${format}`,
     latestTranscript: async () => mockLibrary[0] ?? null,
+    todaysMeetings: async () => {
+      const now = Math.floor(Date.now() / 1000);
+      return [
+        { id: "1", subject: "Weekly sync", start: now - 600, end: now + 1200, where: "Teams", people: 6 },
+        { id: "2", subject: "Vendor check-in", start: now + 5400, end: now + 7200, where: "Teams", people: 3 },
+        { id: "3", subject: "Planning review", start: now + 14400, end: now + 18000, where: "Room 4B", people: 8 },
+      ];
+    },
     // "?apps=both|claude|none" previews the three Summarize outcomes in the browser.
     summarize: async (_path, target) => {
       const apps = typeof location !== "undefined" ? (new URLSearchParams(location.search).get("apps") ?? "both") : "both";

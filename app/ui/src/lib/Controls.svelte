@@ -7,6 +7,10 @@
     onresume,
     onend,
     canStart = true,
+    held = false,
+    onclose,
+    onresumelast,
+    canResumeLast = false,
     phase = { phase: "idle" },
   }: {
     status: Status;
@@ -16,6 +20,12 @@
     onend: () => void;
     /** False until a transcription model is installed. */
     canStart?: boolean;
+    /** A finished transcript is still open on screen: offer Close, Start new and Resume. */
+    held?: boolean;
+    onclose?: () => void;
+    /** Keep transcribing into the finished transcript. */
+    onresumelast?: () => void;
+    canResumeLast?: boolean;
     /** Busy states: loading the model at Start, saving the transcript at End. */
     phase?: Phase;
   } = $props();
@@ -25,7 +35,11 @@
 </script>
 
 <div class="controls">
-  {#if status === "ready"}
+  {#if status === "ready" && held}
+    <button class="ghost" onclick={onclose} disabled={busy}>Close</button>
+    <button class="ghost" onclick={onstart} disabled={!canStart || busy}>Start new transcript</button>
+    <button class="primary" onclick={onresumelast} disabled={!canStart || busy || !canResumeLast}>Resume</button>
+  {:else if status === "ready"}
     <button class="primary" class:busy={loading} onclick={onstart} disabled={!canStart || busy} aria-busy={loading} title={canStart ? undefined : "Download the transcription model first"}>
       {#if loading}
         <span class="spin" aria-hidden="true"></span>
