@@ -36,7 +36,7 @@ It installs for you only, in `%LocalAppData%\Programs\SprkNotes`, adds **SprkNot
 - Other ways (portable zip, MSI, MSIX, Linux): [Install](docs/install.md).
 
 ## Install (Android, alpha)
-A signed APK for 64-bit Arm phones (tuned for the Google Pixel 11 Pro XL) comes with every alpha release.
+A signed APK for 64-bit Arm phones comes with every alpha release.
 
 1. On the phone, open the [Releases page](https://github.com/ConniptionFit/SprkNotes/releases) and pick the newest release marked **Pre-release**.
 2. Under **Assets**, tap `SprkNotes_<version>_arm64.apk`, then open the download and allow installs from that app when Android asks.
