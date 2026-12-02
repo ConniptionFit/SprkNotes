@@ -97,6 +97,8 @@ impl Status {
 pub enum NameSource {
     Default,
     AudioSource,
+    /// A title the on-device assistant wrote when the session ended (fallback only).
+    Assistant,
     Call,
     Calendar,
     User,
@@ -107,6 +109,7 @@ impl NameSource {
         match self {
             NameSource::Default => "default",
             NameSource::AudioSource => "audio-source",
+            NameSource::Assistant => "assistant",
             NameSource::Call => "call",
             NameSource::Calendar => "calendar",
             NameSource::User => "user",
@@ -117,6 +120,7 @@ impl NameSource {
     pub fn parse(v: &str) -> NameSource {
         match v.trim() {
             "audio-source" => NameSource::AudioSource,
+            "assistant" => NameSource::Assistant,
             "call" => NameSource::Call,
             "calendar" => NameSource::Calendar,
             "user" => NameSource::User,
@@ -231,7 +235,8 @@ mod tests {
     fn name_source_ranking() {
         assert!(NameSource::User > NameSource::Calendar);
         assert!(NameSource::Calendar > NameSource::Call);
-        assert!(NameSource::Call > NameSource::AudioSource);
+        assert!(NameSource::Call > NameSource::Assistant);
+        assert!(NameSource::Assistant > NameSource::AudioSource);
         assert!(NameSource::AudioSource > NameSource::Default);
     }
 }

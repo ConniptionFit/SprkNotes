@@ -131,6 +131,8 @@ export interface Backend {
   onDropped(cb: (d: { speaker: string; text: string }) => void): Promise<() => void>;
   onStatus(cb: (s: Status) => void): Promise<() => void>;
   onPhase(cb: (p: Phase) => void): Promise<() => void>;
+  /** The app found a name for this session (a meeting). It is used unless the person names it. */
+  onNamed(cb: (title: string) => void): Promise<() => void>;
 }
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -216,6 +218,7 @@ async function tauri(): Promise<Backend> {
     onDropped: (cb) => listen<{ speaker: string; text: string }>("transcript-dropped", (e) => cb(e.payload)),
     onStatus: (cb) => listen<Status>("session-status", (e) => cb(e.payload)),
     onPhase: (cb) => listen<Phase>("session-phase", (e) => cb(e.payload)),
+    onNamed: (cb) => listen<string>("session-named", (e) => cb(e.payload)),
   };
 }
 
@@ -600,6 +603,7 @@ export function mockBackend(): Backend {
     onDropped: async () => () => {},
     onStatus: async (cb) => ((statusCb = cb), () => {}),
     onPhase: async () => () => {},
+    onNamed: async () => () => {},
   };
 }
 

@@ -14,6 +14,8 @@ pub mod event {
     pub const LEVELS: &str = "source-levels";
     pub const CAPTION: &str = "caption";
     pub const PHASE: &str = "session-phase";
+    /// The session found a name for the transcript (a meeting, a Teams call). A string.
+    pub const NAMED: &str = "session-named";
     /// Model download progress ([`crate::download::Progress`]).
     pub const MODEL_DOWNLOAD: &str = "model-download";
 }

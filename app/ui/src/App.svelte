@@ -21,6 +21,8 @@
 
   let api = $state.raw<Backend | undefined>();
   let name = $state("");
+  // A name the app found for this session (a meeting); shown until the person types their own.
+  let suggestedName = $state("");
   let status = $state<Status>("ready");
   let phase = $state<Phase>({ phase: "idle" });
   // Which sources are on is remembered across launches (prefs), and applied before the first Start.
@@ -147,6 +149,7 @@
       offs.push(await b.onLevels((l) => (levels = l)));
       offs.push(await b.onStatus((s) => (status = s)));
       offs.push(await b.onPhase((p) => (phase = p)));
+      offs.push(await b.onNamed((t) => (suggestedName = t)));
       offs.push(await b.onProblem((kind) => say(problemText(kind))));
       offs.push(
         await b.onRetentionRemoved(({ removed, days }) =>
@@ -303,6 +306,7 @@
   async function start() {
     held = true;
     lines = [];
+    suggestedName = "";
     phase = { phase: "loading" }; // instant feedback; the backend adds the model's name
     try {
       await api?.start(name);
@@ -415,6 +419,7 @@
   {:else}
     <TopBar
       bind:name
+      suggested={status !== "ready" ? suggestedName : ""}
       {status}
       bind:mic
       bind:system

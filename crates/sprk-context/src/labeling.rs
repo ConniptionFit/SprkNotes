@@ -172,9 +172,75 @@ pub fn parse_call_title(title: &str, rules: &TitleRules) -> Observation {
     Observation::Unknown
 }
 
+/// A name for the transcript taken from the Teams windows that are open: a call or meeting
+/// window's own title (a group call), or `Meeting with <Name>` for a 1:1 call. `None` unless a
+/// window parses cleanly as a call (the bare app window, chats and the calendar never count).
+/// A group title wins over a 1:1 name. `name_people` is the 1:1 naming switch (SPEC 19.4).
+pub fn call_name(wins: &[crate::Window], rules: &TitleRules, name_people: bool) -> Option<String> {
+    let mut one = None;
+    for w in wins {
+        let Some(suffix) = rules
+            .strip_suffixes
+            .iter()
+            .find(|s| w.title.ends_with(s.as_str()))
+        else {
+            continue;
+        };
+        match parse_call_title(&w.title, rules) {
+            Observation::Group => {
+                let t = w.title[..w.title.len() - suffix.len()].trim();
+                if t.chars().count() >= 3 {
+                    return Some(t.to_string());
+                }
+            }
+            Observation::OneToOne(n) if name_people && one.is_none() => {
+                one = Some(format!("Meeting with {n}"));
+            }
+            _ => {}
+        }
+    }
+    one
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn win(t: &str) -> crate::Window {
+        crate::Window {
+            pid: 1,
+            title: t.into(),
+        }
+    }
+
+    #[test]
+    fn call_names_from_teams_windows() {
+        let r = TitleRules::default();
+        assert_eq!(
+            call_name(&[win("Sam Sample | Microsoft Teams")], &r, true),
+            Some("Meeting with Sam Sample".into())
+        );
+        assert_eq!(
+            call_name(&[win("Sam Sample | Microsoft Teams")], &r, false),
+            None,
+            "people are only named when allowed"
+        );
+        assert_eq!(
+            call_name(
+                &[
+                    win("Sam Sample | Microsoft Teams"),
+                    win("Weekly IT Sync meeting | Microsoft Teams")
+                ],
+                &r,
+                true
+            ),
+            Some("Weekly IT Sync meeting".into()),
+            "a group title beats a 1:1 name"
+        );
+        assert_eq!(call_name(&[win("Microsoft Teams")], &r, true), None);
+        assert_eq!(call_name(&[win("Notepad")], &r, true), None);
+        assert_eq!(call_name(&[], &r, true), None);
+    }
 
     const SAM: &str = "Sam Sample";
 
