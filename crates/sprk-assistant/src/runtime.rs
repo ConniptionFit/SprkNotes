@@ -280,6 +280,29 @@ impl Runtime {
             PromptFormat,
         ) -> Result<T, WorkspaceError>,
     ) -> Result<T, RunError> {
+        self.run_on(policy, available_mb, None, f)
+    }
+
+    /// A copy of the session as it is now, so a request can keep working on this meeting after
+    /// the next one has started.
+    pub fn snapshot(&self) -> Workspace {
+        lock(&self.ws).clone()
+    }
+
+    /// Like `run`, on `snapshot` instead of the live session when one is given.
+    pub fn run_on<T>(
+        &self,
+        policy: &AppPolicy,
+        available_mb: u64,
+        snapshot: Option<Workspace>,
+        f: impl FnOnce(
+            &Workspace,
+            FeatureSet,
+            &mut dyn AssistantEngine,
+            &dyn RunControl,
+            PromptFormat,
+        ) -> Result<T, WorkspaceError>,
+    ) -> Result<T, RunError> {
         let eff = self.effective(policy);
         if !eff.enabled {
             return Err(RunError::Off);
@@ -321,7 +344,7 @@ impl Runtime {
             return Err(RunError::Failed);
         };
         self.control.set(Control::Run);
-        let snapshot = lock(&self.ws).clone();
+        let snapshot = snapshot.unwrap_or_else(|| lock(&self.ws).clone());
         let result = f(
             &snapshot,
             eff.features,

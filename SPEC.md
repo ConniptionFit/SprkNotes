@@ -307,10 +307,12 @@ Exports are generated on demand from the `.md` file plus the JSONL sidecar.
 - Pattern: `YYYY-MM-DD HHmm <Title>.md`.
 - **Title fallback chain** (first match wins; recorded as `name_source`):
   1. **Calendar:** matched meeting subject (Outlook, Teams or Zoom meetings on the Exchange calendar, section 7).
-  2. **Call:** live call context (section 19): 1:1 call -> `Call with <Name>`; group call -> the Teams call window title.
+  2. **Call:** live call context (section 19): 1:1 call -> `Meeting with <Name>`; group call -> the Teams call window title.
   3. **Audio source:** the longest audio source detected so far (section 18), e.g. `Group rules overview - YouTube`.
-  4. **Default:** `Transcript`.
-- Lower-priority names are provisional: the file is renamed automatically when a better source appears (for example, an audio source is found 40 s in). **A name the user typed always wins** and stops automatic renaming (`name_source: user`).
+  4. **Assistant:** at End, when nothing above named the transcript and the assistant's Suggest a title feature is on, the on-device assistant writes a short title from what was said (`name_source: assistant`). It runs after the file is finalized, never delays End, and is skipped silently when the assistant is off, has no model or memory, or too little was said.
+  5. **Default:** `Transcript`.
+- Lower-priority names are provisional: a better source found while transcribing replaces them, and the file gets the best name at End (the file keeps its start-time prefix). The live name field shows what was found as a hint until the user types one. **A name the user typed always wins** and stops automatic renaming (`name_source: user`).
+- **Stop looking once named:** the calendar is asked at Start and every 5 minutes, and Teams windows are read at the call poll rate (19.3), only while no better name is set. A calendar match, or a name typed by the user, ends the search; a continued transcript is never renamed.
 - Sanitize Windows-invalid characters, trim to 120 characters, add ` (2)` on collision.
 - The name is editable in the main window at any time during the session. Renaming moves the open file atomically (file opened with `FILE_SHARE_DELETE`).
 
@@ -337,9 +339,9 @@ Exports are generated on demand from the `.md` file plus the JSONL sidecar.
 
 ---
 
-## 7. Calendar and meeting integration: Outlook, Teams, Zoom (optional, off by default)
+## 7. Calendar and meeting integration: Outlook, Teams, Zoom (optional, on by default)
 
-Scheduled Teams and Zoom meetings live on the user's Outlook calendar, so one local calendar integration covers all three. Live call context (including unscheduled Teams calls) is section 19. **No Entra app, no Graph, no network calls.**
+Scheduled Teams and Zoom meetings live on the user's Outlook calendar, so one local calendar integration covers all three. It is on by default and silent when classic Outlook is not there; `CalendarProvider=off` turns it off. Live call context (including unscheduled Teams calls) is section 19. **No Entra app, no Graph, no network calls.**
 
 ### 7.1 Provider: classic Outlook via COM (local only)
 - `Outlook.Application > GetNamespace("MAPI") > GetDefaultFolder(olFolderCalendar)`, `Items.IncludeRecurrences = true`, sorted by `[Start]`, `Restrict` to the window now-12 h to now+15 min.
@@ -923,7 +925,7 @@ Everything here is local: no Graph, no Entra, no cloud. No supported local inter
 - **Limitations:** group-call participants are not named; someone in the same room as the user is labeled Me; dial-in and room-device participants show the name Teams displays; non-Teams calls (Zoom, phone) stay `unknown`.
 
 ### 19.5 Naming
-- 1:1 call: `Call with <Name>`. Unscheduled group call: the Teams call window title. (Position 2 in the 6.2 chain.)
+- 1:1 call: `Meeting with <Name>`. Unscheduled group call: the Teams call window title. (Position 2 in the 6.2 chain.)
 
 ### 19.6 Zoom and others
 - v1: Zoom meetings come from the calendar (classic Outlook), and Zoom audio is detected as an audio source (18). No Zoom call context.

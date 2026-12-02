@@ -356,7 +356,7 @@ fn act(app: &AppHandle, id: &str) {
                     )),
                     "pause" => crate::pause_session(app.state()),
                     "resume" => crate::resume_session(app.state()),
-                    _ => crate::end_session_blocking(&app.state::<crate::AppState>()),
+                    _ => crate::end_and_name(&app),
                 };
                 if r.is_err() {
                     let _ = app.emit("session-problem", "action_failed");

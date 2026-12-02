@@ -4310,6 +4310,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sprk-calendar"
+version = "0.2.0-alpha.16"
+dependencies = [
+ "chrono",
+ "windows 0.58.0",
+]
+
+[[package]]
 name = "sprk-config"
 version = "0.2.0-alpha.16"
 dependencies = [
@@ -4403,6 +4411,7 @@ dependencies = [
  "sprk-asr",
  "sprk-assistant",
  "sprk-audio",
+ "sprk-calendar",
  "sprk-config",
  "sprk-context",
  "sprk-core",

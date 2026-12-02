@@ -109,6 +109,35 @@ impl Assistant {
         }
     }
 
+    /// A finished transcript that nothing better named gets a title from the assistant (the
+    /// "Suggest a title" feature, run by itself at End). Quiet by design: when the assistant is
+    /// off, has no model, or has too little memory or too little to go on, the name stays as it
+    /// is. A meeting name or a name the person typed is never replaced. Blocks while the model
+    /// works, so call it off the UI thread. Returns the new path when the file was renamed.
+    pub fn name_finished(&self, app: &AppHandle, path: &std::path::Path) -> Option<PathBuf> {
+        use sprk_assistant::features::Feature;
+        use sprk_transcript::format::NameSource;
+        let policy = crate::policy();
+        let eff = self.rt.effective(&policy);
+        if !eff.enabled || !eff.features.has(Feature::Title) {
+            return None;
+        }
+        if sprk_transcript::library::name_source_of(path)? >= NameSource::Assistant {
+            return None;
+        }
+        // The lines are copied first: a new session may start while the model is still working.
+        let snapshot = self.rt.snapshot();
+        let title = self
+            .rt
+            .run_on(&policy, available_mb(), Some(snapshot), |w, f, e, c, fm| {
+                w.title(f, e, c, fm)
+            })
+            .ok()??;
+        let root = crate::transcripts_root(app, &policy).ok()?;
+        sprk_transcript::library::rename_auto(&root, path, &title, NameSource::Assistant)
+            .ok()?
+    }
+
     /// New session: forget the old one's lines and pins.
     pub fn clear(&self) {
         self.rt.clear_session();

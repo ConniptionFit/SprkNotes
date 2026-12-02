@@ -5,6 +5,7 @@
 
   let {
     name = $bindable(),
+    suggested = "",
     status,
     mic = $bindable(),
     system = $bindable(),
@@ -14,6 +15,8 @@
     onsource,
   }: {
     name: string;
+    /** A name the app found (a meeting); shown until the person types one. */
+    suggested?: string;
     status: Status;
     mic: boolean;
     system: boolean;
@@ -32,7 +35,7 @@
     <input
       class="name"
       aria-label="Session name"
-      placeholder="Name this session"
+      placeholder={suggested || "Name this session"}
       bind:value={name}
       onchange={() => onrename(name)}
     />
