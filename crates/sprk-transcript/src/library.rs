@@ -195,7 +195,7 @@ fn follow_sidecar(root: &Path, old: &Path, new: &Path) {
 }
 
 /// `YYYY-MM-DD HHmm ` at the start of a file name, kept when the user renames the title.
-fn stamp_prefix(stem: &str) -> Option<&str> {
+pub fn stamp_prefix(stem: &str) -> Option<&str> {
     let b = stem.as_bytes();
     let digits = |r: std::ops::Range<usize>| {
         r.into_iter()
@@ -246,6 +246,57 @@ pub fn rename(root: &Path, path: &Path, title: &str) -> Result<PathBuf, LibraryE
     std::fs::rename(path, &new)?;
     follow_sidecar(root, path, &new);
     Ok(new)
+}
+
+/// Where a transcript's current name came from, read from its front matter.
+pub fn name_source_of(path: &Path) -> Option<NameSource> {
+    let text = std::fs::read_to_string(path).ok()?;
+    crate::recovery::parse_meta(&text)
+        .ok()
+        .map(|m| m.name_source)
+}
+
+/// Give a finished transcript a title chosen by the app, not typed by the person (the assistant's
+/// title at End). It only applies when `source` ranks at least as high as the current name, so a
+/// name the person typed (or a meeting name) is never replaced. `Ok(None)` means it was skipped.
+pub fn rename_auto(
+    root: &Path,
+    path: &Path,
+    title: &str,
+    source: NameSource,
+) -> Result<Option<PathBuf>, LibraryError> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return Err(LibraryError::BadName);
+    }
+    let text = std::fs::read_to_string(path)?;
+    let mut meta = crate::recovery::parse_meta(&text)?;
+    if source < meta.name_source {
+        return Ok(None);
+    }
+    meta.title = title.clone();
+    meta.name_source = source;
+    rewrite_head(path, &meta)?;
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let name = format!(
+        "{}{}.md",
+        stamp_prefix(&stem).unwrap_or(""),
+        sanitize_title(&title)
+    );
+    let dir = path.parent().ok_or(LibraryError::NoSuchFolder)?;
+    if path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy() == name)
+    {
+        return Ok(Some(path.to_path_buf()));
+    }
+    let new = unique_path(dir, &name);
+    std::fs::rename(path, &new)?;
+    follow_sidecar(root, path, &new);
+    Ok(Some(new))
 }
 
 /// A folder path the UI sent (`/` separated, relative to the root, `""` for the root), checked:
@@ -489,6 +540,32 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn auto_title_applies_to_default_names_only() {
+        let d = tmp("rename-auto");
+        let p = d.join("2026-11-19 0900 Transcript.md");
+        std::fs::write(&p, md("Transcript", "2026-11-19", "09:00", "hello")).unwrap();
+        let new = rename_auto(&d, &p, " Budget  review ", NameSource::Assistant)
+            .unwrap()
+            .unwrap();
+        assert_eq!(new, d.join("2026-11-19 0900 Budget review.md"));
+        let text = std::fs::read_to_string(&new).unwrap();
+        assert!(text.contains("name_source: assistant"), "{text}");
+        assert!(text.contains("title: \"Budget review\""), "{text}");
+
+        // A name the person typed (or a meeting name) is never replaced.
+        let typed = rename(&d, &new, "My own name").unwrap();
+        assert_eq!(
+            rename_auto(&d, &typed, "Something else", NameSource::Assistant).unwrap(),
+            None
+        );
+        assert!(typed.exists());
+        assert!(matches!(
+            rename_auto(&d, &typed, " ", NameSource::Assistant),
+            Err(LibraryError::BadName)
+        ));
     }
 
     #[test]

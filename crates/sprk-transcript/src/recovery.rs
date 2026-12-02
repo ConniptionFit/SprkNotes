@@ -126,6 +126,7 @@ pub(crate) fn parse_meta(text: &str) -> Result<crate::format::Meta, TranscriptEr
             Some("calendar") => NameSource::Calendar,
             Some("call") => NameSource::Call,
             Some("audio-source") => NameSource::AudioSource,
+            Some("assistant") => NameSource::Assistant,
             Some("user") => NameSource::User,
             _ => NameSource::Default,
         },
