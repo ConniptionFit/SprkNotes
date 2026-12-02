@@ -14,11 +14,12 @@ use sprk_asr::Engine;
 use sprk_audio::live::{Backend, CaptureEvent};
 use sprk_audio::Source;
 use sprk_context::activity::{ActivityTracker, Exclusions, Timing};
-use sprk_context::labeling::{parse_call_title, LabelTracker, Observation, TitleRules};
+use sprk_context::labeling::{call_name, parse_call_title, LabelTracker, Observation, TitleRules};
 use sprk_context::sources::{AudioSession, NoTabs, SourcePoller};
 use sprk_context::Window;
 use sprk_transcript::format::{timestamp, Meta, NameSource, Status};
-use sprk_transcript::naming::{file_name, unique_path};
+use sprk_transcript::library::stamp_prefix;
+use sprk_transcript::naming::{file_name, sanitize_title, unique_path};
 use sprk_transcript::writer::TranscriptWriter;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -83,6 +84,10 @@ pub trait Events: Send + Sync {
     fn captions_wanted(&self) -> (bool, bool) {
         (false, false)
     }
+    /// The session found a better name for the transcript (a meeting subject, a Teams call
+    /// window). It is applied to the file when the session ends, unless the person names it
+    /// first. Meeting names are PHI-grade: show them, never log them. Default: ignore.
+    fn named(&self, _title: &str) {}
 }
 
 /// A live caption for the UI. Each one replaces the previous caption of the same speaker.
@@ -172,6 +177,9 @@ pub enum HostError {
 pub struct ContextInputs {
     pub windows: Box<dyn Fn() -> Vec<Window>>,
     pub sessions: Box<dyn Fn() -> Vec<AudioSession>>,
+    /// Subject of the calendar meeting that is on now (or starts within 15 minutes), if any
+    /// (SPEC 7.2). Called at most every 5 minutes, and only while no better name is set.
+    pub calendar: Box<dyn Fn() -> Option<String>>,
 }
 
 /// SPEC 18 and 19 settings that reach the host. `None` disables context entirely.
@@ -184,7 +192,12 @@ pub struct ContextConfig {
     pub exclusions: Vec<String>,
     /// Window title poll interval for call context (SPEC 19.3: 15 s, 5 to 60 s in the app).
     pub call_poll_ms: u64,
+    /// Name an unnamed transcript from the calendar meeting (SPEC 6.2, 7). Off: never asked.
+    pub calendar: bool,
 }
+
+/// How often the calendar is asked again while a session has no meeting name yet (SPEC 7.2).
+const CALENDAR_RECHECK_MS: u64 = 300_000;
 
 enum Cmd {
     Pause,
@@ -200,6 +213,8 @@ pub struct Host {
     tx: Sender<Cmd>,
     join: Option<JoinHandle<()>>,
     writer: SharedWriter,
+    /// Where the finished file ended up (it may have been renamed at End).
+    finished: Arc<Mutex<Option<PathBuf>>>,
 }
 
 type SharedWriter = Arc<Mutex<Option<TranscriptWriter>>>;
@@ -330,9 +345,13 @@ impl Host {
         };
         let shared: SharedWriter = Arc::new(Mutex::new(Some(writer)));
         let writer = shared.clone();
+        let finished: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let finished_out = finished.clone();
         let (tx, rx) = channel();
         let root = p.root.clone();
         let commit = p.commit.clone();
+        // A name the person typed, or a transcript that is being continued, is never renamed.
+        let auto_name = p.name.trim().is_empty() && p.continue_from.is_none();
         let join = std::thread::Builder::new()
             .name("sprk-session".into())
             .spawn(move || {
@@ -350,6 +369,8 @@ impl Host {
                         root,
                         context,
                         offset_ms,
+                        auto_name,
+                        finished_out,
                     );
                 }));
                 if outcome.is_err() {
@@ -361,6 +382,7 @@ impl Host {
             tx,
             join: Some(join),
             writer,
+            finished,
         })
     }
 
@@ -404,12 +426,22 @@ impl Host {
         }
     }
     /// Flush, finalize the file and stop. Blocks until the thread is done.
-    pub fn end(mut self) -> Result<(), HostError> {
+    pub fn end(self) -> Result<(), HostError> {
+        self.end_with_path().map(|_| ())
+    }
+
+    /// Like `end`, and returns where the finished transcript is (None when the session stopped
+    /// without finishing the file).
+    pub fn end_with_path(mut self) -> Result<Option<PathBuf>, HostError> {
         let _ = self.tx.send(Cmd::End);
-        match self.join.take() {
-            Some(j) => j.join().map_err(|_| HostError::Gone),
-            None => Ok(()),
+        if let Some(j) = self.join.take() {
+            j.join().map_err(|_| HostError::Gone)?;
         }
+        Ok(self
+            .finished
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take())
     }
 }
 
@@ -600,6 +632,8 @@ fn run(
     root: PathBuf,
     context: Option<ContextConfig>,
     offset_ms: u64,
+    auto_name: bool,
+    finished: Arc<Mutex<Option<PathBuf>>>,
 ) {
     let start = Instant::now();
     let mut capture = match CaptureThread::spawn(make_backend, start) {
@@ -640,7 +674,9 @@ fn run(
         }
     };
 
-    let mut ctx = context.map(Ctx::new);
+    let mut ctx = context.map(|c| Ctx::new(c, auto_name));
+    // The best name found so far by the calendar or a Teams window; applied at End.
+    let mut auto: Option<(String, NameSource)> = None;
     let sink = UiSink {
         writer: shared.clone(),
         events: events.clone(),
@@ -738,6 +774,10 @@ fn run(
                 Ok(Cmd::Rename(n)) => {
                     if !n.trim().is_empty() {
                         title = Some((n, NameSource::User));
+                        // Named by the person: stop looking for a name.
+                        if let Some(c) = ctx.as_mut() {
+                            c.auto_name = false;
+                        }
                     }
                 }
                 Ok(Cmd::End) | Err(RecvTimeoutError::Disconnected) => break 'main,
@@ -759,7 +799,10 @@ fn run(
             }
             if let Some(c) = ctx.as_mut() {
                 if session.state() == crate::session::State::Running {
-                    c.poll(t, &mut session);
+                    if let Some(found) = c.poll(t, &mut session) {
+                        events.named(&found.0);
+                        auto = Some(found);
+                    }
                 }
             }
             if t.saturating_sub(last_tick) >= 1_000 {
@@ -792,21 +835,28 @@ fn run(
     emit_captions(events.as_ref(), &mut session, t, offset_ms);
     drop(session); // releases the sink's handle on the writer
     if let Some(mut w) = lock(&shared).take() {
-        if let Some((name, src)) = title.take() {
+        // A name the person typed beats anything found automatically.
+        if let Some((name, src)) = title.take().or(auto.take()) {
             let stamp = clock.now();
             // Stay in the transcript's own folder (a continued one may live in a subfolder).
             let dir = w.path().parent().map_or(root.clone(), |d| d.to_path_buf());
-            let new_path = unique_path(&dir, &file_name(&stamp.date, &stamp.hhmm, &name));
+            // Keep the start time in the file name; fall back to now for an odd name.
+            let prefix = w
+                .path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(stamp_prefix)
+                .map_or_else(|| format!("{} {} ", stamp.date, stamp.hhmm), str::to_string);
+            let new_path = unique_path(&dir, &format!("{prefix}{}.md", sanitize_title(&name)));
             let _ = w.rename(new_path, &name, src);
         }
-        if w.finalize(
+        match w.finalize(
             &clock.now().iso,
             &duration_text(t + offset_ms),
             Status::Complete,
-        )
-        .is_err()
-        {
-            events.problem("finalize_failed");
+        ) {
+            Ok(path) => *finished.lock().unwrap_or_else(|p| p.into_inner()) = Some(path),
+            Err(_) => events.problem("finalize_failed"),
         }
     }
     events.status(UiStatus::Ready);
@@ -824,10 +874,18 @@ struct Ctx {
     last_call_ms: Option<u64>,
     windows: Vec<Window>,
     last_label: String,
+    /// Still looking for a name for the transcript (SPEC 6.2). Cleared when the person names it.
+    auto_name: bool,
+    /// Rank of the best automatic name found so far.
+    rank: NameSource,
+    /// Next time the calendar may be asked.
+    calendar_due_ms: u64,
+    /// A call name seen once; it counts after a second poll agrees (never name on a blip).
+    pending_call: Option<String>,
 }
 
 impl Ctx {
-    fn new(mut cfg: ContextConfig) -> Self {
+    fn new(mut cfg: ContextConfig, auto_name: bool) -> Self {
         let make = std::mem::replace(&mut cfg.make_inputs, Box::new(unreachable_inputs));
         let inputs = Some(make());
         let poller = SourcePoller::new(ActivityTracker::new(
@@ -844,6 +902,10 @@ impl Ctx {
             last_call_ms: None,
             windows: Vec::new(),
             last_label: "Others".into(),
+            auto_name,
+            rank: NameSource::Default,
+            calendar_due_ms: 0,
+            pending_call: None,
         }
     }
 
@@ -851,10 +913,26 @@ impl Ctx {
         let _ = session.event(at_ms, text);
     }
 
-    fn poll(&mut self, t: u64, session: &mut Session) {
-        let Some(inputs) = self.inputs.as_ref() else {
-            return;
-        };
+    /// One look at the world. Returns a better name for the transcript when one was found.
+    /// Naming stops looking once the best possible automatic name (a meeting) is set, or the
+    /// person names the transcript, so nothing keeps searching in the background.
+    fn poll(&mut self, t: u64, session: &mut Session) -> Option<(String, NameSource)> {
+        let inputs = self.inputs.as_ref()?;
+        let mut named = None;
+        if self.auto_name
+            && self.cfg.calendar
+            && self.rank < NameSource::Calendar
+            && t >= self.calendar_due_ms
+        {
+            self.calendar_due_ms = t + CALENDAR_RECHECK_MS;
+            let subject = (inputs.calendar)().unwrap_or_default();
+            let subject = subject.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !subject.is_empty() {
+                self.rank = NameSource::Calendar;
+                self.pending_call = None;
+                named = Some((subject, NameSource::Calendar));
+            }
+        }
         if self.cfg.audio_sources
             && self
                 .last_sources_ms
@@ -878,6 +956,16 @@ impl Ctx {
         {
             self.last_call_ms = Some(t);
             let wins = (inputs.windows)();
+            if self.auto_name && self.rank < NameSource::Call {
+                let found = call_name(&wins, &self.rules, self.cfg.name_one_to_one);
+                if found.is_some() && found == self.pending_call {
+                    self.rank = NameSource::Call;
+                    named = found.map(|n| (n, NameSource::Call));
+                    self.pending_call = None;
+                } else {
+                    self.pending_call = found;
+                }
+            }
             let obs = self.observe(&wins);
             if let Some(change) = self.labels.observe(&obs, t) {
                 Self::write(session, change.at_ms, &change.text);
@@ -893,6 +981,7 @@ impl Ctx {
                 self.last_label = label;
             }
         }
+        named
     }
 
     /// Strongest signal among the Teams windows: a parsed call beats Unknown.
@@ -932,6 +1021,7 @@ fn unreachable_inputs() -> ContextInputs {
     ContextInputs {
         windows: Box::new(Vec::new),
         sessions: Box::new(Vec::new),
+        calendar: Box::new(|| None),
     }
 }
 
@@ -1349,11 +1439,15 @@ mod tests {
     }
 
     fn launch_with_context(cfg: ContextConfig) -> (Host, tempfile::TempDir) {
+        launch_with_context_named(cfg, "Ctx")
+    }
+
+    fn launch_with_context_named(cfg: ContextConfig, name: &str) -> (Host, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let host = Host::start(
             StartParams {
                 root: dir.path().to_path_buf(),
-                name: "Ctx".into(),
+                name: name.into(),
                 app_version: "0.0.1".into(),
                 engine_label: "test@2026.11.0".into(),
                 commit: Config::default(),
@@ -1371,10 +1465,20 @@ mod tests {
     }
 
     fn ctx_cfg(windows: Vec<Window>, sessions: Vec<AudioSession>) -> ContextConfig {
+        ctx_cfg_cal(windows, sessions, false, || None)
+    }
+
+    fn ctx_cfg_cal(
+        windows: Vec<Window>,
+        sessions: Vec<AudioSession>,
+        calendar_on: bool,
+        calendar: impl Fn() -> Option<String> + Send + 'static,
+    ) -> ContextConfig {
         ContextConfig {
             make_inputs: Box::new(move || ContextInputs {
                 windows: Box::new(move || windows.clone()),
                 sessions: Box::new(move || sessions.clone()),
+                calendar: Box::new(calendar),
             }),
             audio_sources: true,
             call_context: true,
@@ -1386,7 +1490,93 @@ mod tests {
             },
             exclusions: vec![],
             call_poll_ms: 40,
+            calendar: calendar_on,
         }
+    }
+
+    fn teams(title: &str) -> Vec<Window> {
+        vec![Window {
+            pid: 1,
+            title: format!("{title} | Microsoft Teams"),
+        }]
+    }
+
+    fn end_and_read(host: Host, dir: &tempfile::TempDir) -> (String, String) {
+        std::thread::sleep(Duration::from_millis(400));
+        host.end().unwrap();
+        let f = md_files(dir.path()).remove(0);
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        (name, std::fs::read_to_string(f).unwrap())
+    }
+
+    #[test]
+    fn the_calendar_meeting_names_an_unnamed_transcript_and_stops_asking() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = asked.clone();
+        let cfg = ctx_cfg_cal(vec![], vec![], true, move || {
+            a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("Weekly  IT Sync".into())
+        });
+        let (host, dir) = launch_with_context_named(cfg, "");
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Weekly IT Sync.md");
+        assert!(text.contains("name_source: calendar"), "{text}");
+        assert!(text.contains("title: \"Weekly IT Sync\""), "{text}");
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_teams_call_window_names_the_transcript() {
+        let (host, dir) = launch_with_context_named(ctx_cfg(teams("Sam Sample"), vec![]), "");
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Meeting with Sam Sample.md");
+        assert!(text.contains("name_source: call"), "{text}");
+
+        let (host, dir) = launch_with_context_named(ctx_cfg(teams("Budget meeting"), vec![]), "");
+        let (name, _) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Budget meeting.md");
+    }
+
+    #[test]
+    fn the_calendar_beats_a_teams_window_and_nothing_found_keeps_the_default() {
+        let cfg = ctx_cfg_cal(teams("Sam Sample"), vec![], true, || {
+            Some("Board review".into())
+        });
+        let (host, dir) = launch_with_context_named(cfg, "");
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Board review.md");
+        assert!(text.contains("name_source: calendar"));
+
+        let cfg = ctx_cfg_cal(vec![], vec![], true, || None);
+        let (host, dir) = launch_with_context_named(cfg, "");
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Transcript.md");
+        assert!(text.contains("name_source: default"));
+    }
+
+    #[test]
+    fn a_name_the_person_typed_is_never_looked_up_or_replaced() {
+        // Named at Start: the calendar is never asked.
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let a = asked.clone();
+        let cfg = ctx_cfg_cal(teams("Sam Sample"), vec![], true, move || {
+            a.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some("Board review".into())
+        });
+        let (host, dir) = launch_with_context_named(cfg, "My own name");
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 My own name.md");
+        assert!(text.contains("name_source: user"));
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Named while transcribing: the typed name wins over what was found before.
+        let cfg = ctx_cfg_cal(vec![], vec![], true, || Some("Board review".into()));
+        let (host, dir) = launch_with_context_named(cfg, "");
+        std::thread::sleep(Duration::from_millis(200));
+        host.rename("Mine").unwrap();
+        let (name, text) = end_and_read(host, &dir);
+        assert_eq!(name, "2026-11-19 0900 Mine.md");
+        assert!(text.contains("name_source: user"));
     }
 
     fn only_md(dir: &std::path::Path) -> String {

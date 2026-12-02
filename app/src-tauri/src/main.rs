@@ -49,6 +49,9 @@ impl Events for TauriEvents {
     fn captions_wanted(&self) -> (bool, bool) {
         shell::captions_wanted(&self.0)
     }
+    fn named(&self, title: &str) {
+        let _ = self.0.emit(event::NAMED, title);
+    }
     fn dropped(&self, speaker: &'static str, text: &str) {
         let _ = self.0.emit(
             event::DROPPED,
@@ -137,8 +140,11 @@ fn context_config(p: &sprk_config::AppPolicy) -> Option<sprk_pipeline::host::Con
             ContextInputs {
                 windows: Box::new(move || w.windows()),
                 sessions: Box::new(move || s.sessions()),
+                calendar: Box::new(current_meeting_subject),
             }
         }),
+        // Classic Outlook is read locally and quietly; no Outlook, or the new one, finds nothing.
+        calendar: p.calendar_provider.as_deref() != Some("off"),
         audio_sources: p.audio_source_detection.unwrap_or(true),
         call_context: p.call_context.unwrap_or(true),
         name_one_to_one: p.name_one_to_one_speakers.unwrap_or(true),
@@ -157,6 +163,20 @@ fn context_config(p: &sprk_config::AppPolicy) -> Option<sprk_pipeline::host::Con
         exclusions: p.audio_source_exclude_patterns.clone(),
         call_poll_ms: p.call_poll_seconds.unwrap_or(15).clamp(5, 120) * 1000,
     })
+}
+
+/// The subject of the Outlook meeting that is on now or about to start (SPEC 7.2), if any.
+#[cfg(windows)]
+fn current_meeting_subject() -> Option<String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    let now = i64::try_from(now).ok()?;
+    sprk_calendar::find(&sprk_calendar::outlook::OutlookCom, now)
+        .into_iter()
+        .map(|m| m.subject)
+        .find(|s| !s.trim().is_empty())
 }
 
 #[cfg(not(windows))]
@@ -462,16 +482,29 @@ pub(crate) fn end_session_blocking(state: &AppState) -> Result<(), String> {
     state.end()
 }
 
+/// End the session and finalize the file, then let the assistant name it if nothing better did
+/// (a meeting, a Teams call, or the person). The naming runs on a thread of its own, so End
+/// never waits for the model.
+pub(crate) fn end_and_name(app: &AppHandle) -> Result<(), String> {
+    let path = app.state::<AppState>().end_with_path()?;
+    if let Some(path) = path {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let _ = app.state::<assistant::Assistant>().name_finished(&app, &path);
+        });
+    }
+    Ok(())
+}
+
 /// Async so Tauri runs it off the main thread; the join happens on a blocking-pool thread.
 #[tauri::command]
 async fn end_session(app: AppHandle) -> Result<(), String> {
     emit_phase(&app, "ending", None);
     let a = app.clone();
-    let r =
-        tauri::async_runtime::spawn_blocking(move || end_session_blocking(&a.state::<AppState>()))
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r);
+    let r = tauri::async_runtime::spawn_blocking(move || end_and_name(&a))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r);
     emit_phase(&app, "idle", None);
     r
 }

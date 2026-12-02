@@ -178,10 +178,15 @@ impl Sessions {
     /// End the session and wait for the file to be finalized. Blocks: never call it on a UI
     /// thread (the session's last status update may need that thread).
     pub fn end(&self) -> Result<(), String> {
+        self.end_with_path().map(|_| ())
+    }
+
+    /// Like `end`, and returns where the finished transcript is, when there is one.
+    pub fn end_with_path(&self) -> Result<Option<PathBuf>, String> {
         let host = self.host.lock().map_err(|_| BUSY.to_string())?.take();
         match host {
-            Some(h) => h.end().map_err(host_err),
-            None => Ok(()),
+            Some(h) => h.end_with_path().map_err(host_err),
+            None => Ok(None),
         }
     }
 }

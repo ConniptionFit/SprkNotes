@@ -26,6 +26,7 @@ sprk-audio = { path = "../../crates/sprk-audio" }
 sprk-config = { path = "../../crates/sprk-config" }
 sprk-core = { path = "../../crates/sprk-core", features = ["https"] }
 sprk-context = { path = "../../crates/sprk-context" }
+sprk-calendar = { path = "../../crates/sprk-calendar" }
 sprk-handoff = { path = "../../crates/sprk-handoff" }
 sprk-models = { path = "../../crates/sprk-models" }
 sprk-transcript = { path = "../../crates/sprk-transcript" }
