@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { backend, type Backend } from "./lib/api";
-  import type { AssistantStatus, Caption, DownloadProgress, HandoffTarget, LibraryEntry, Line, ModelStatus, Phase, Source, Status, Summarized } from "./lib/types";
+  import type { AssistantStatus, Caption, DownloadProgress, HandoffTarget, HomeMeeting, LibraryEntry, Line, ModelStatus, Phase, Source, Status, Summarized } from "./lib/types";
   import TopBar from "./lib/TopBar.svelte";
   import Controls from "./lib/Controls.svelte";
+  import Home from "./lib/Home.svelte";
+  import { showHome } from "./lib/home";
   import LivePane from "./lib/LivePane.svelte";
   import Footer from "./lib/Footer.svelte";
   import Settings from "./lib/Settings.svelte";
@@ -30,6 +32,18 @@
   let view = $state<"main" | "settings" | "library">("main");
   // Summarize: the transcript it will use, a pending choice between apps, and a short notice.
   let hasTranscript = $state(false);
+  // Home: shown when nothing is running and no transcript is held open on screen. A transcript
+  // stays held (and readable) after End until the user closes it or starts something new.
+  let held = $state(false);
+  let meetings = $state<HomeMeeting[]>([]);
+  let recent = $state<LibraryEntry[]>([]
+  );
+  let lastEntry = $state<LibraryEntry | null>(null);
+  const home = $derived(showHome(view, status, held));
+  // Sessions can also start from the hotkey, the mini controller or the mic prompt.
+  $effect(() => {
+    if (status !== "ready") held = true;
+  });
   let choose = $state<{ path: string | null; targets: HandoffTarget[] } | null>(null);
   let notice = $state("");
   // Transcripts a crash left unfinished, offered once at launch (SPEC 6.4).
@@ -249,6 +263,13 @@
     if (status === "ready") refreshLatest();
   });
 
+  // Home's data: refreshed whenever Home is shown.
+  $effect(() => {
+    if (!home || !api) return;
+    api.todaysMeetings().then((m) => (meetings = m)).catch(() => (meetings = []));
+    api.libraryList("").then((l) => (recent = l.slice(0, 3))).catch(() => (recent = []));
+  });
+
   function say(text: string) {
     notice = text;
     clearTimeout(noticeTimer);
@@ -283,6 +304,7 @@
   }
 
   async function start() {
+    held = true;
     lines = [];
     suggestedName = "";
     phase = { phase: "loading" }; // instant feedback; the backend adds the model's name
@@ -298,6 +320,7 @@
   // Library "Continue transcribing": the same file gets the new lines, after a "continued" note.
   async function continueFrom(entry: LibraryEntry) {
     view = "main";
+    held = true;
     lines = [];
     name = entry.title || entry.name;
     phase = { phase: "loading" };
@@ -310,10 +333,27 @@
     }
   }
 
+  // Home's meeting tile: start a transcript named after the meeting.
+  function startMeeting(m: HomeMeeting) {
+    name = m.subject;
+    start();
+  }
+
+  // Close the transcript on screen and go Home. A running transcript is ended (and saved) first.
+  async function closeTranscript() {
+    if (status !== "ready") await end();
+    held = false;
+    lines = [];
+    name = "";
+    titleIdea = "";
+    lastEntry = null;
+  }
+
   async function end() {
     phase = { phase: "ending" };
     try {
       await api?.end();
+      lastEntry = (await api?.latestTranscript()) ?? null;
     } catch (e) {
       say(String(e));
     } finally {
@@ -364,6 +404,18 @@
       oncheck={check}
       onback={() => (view = "main")}
     />
+  {:else if home}
+    <Home
+      {meetings}
+      {recent}
+      canStart={model.ready}
+      busy={phase.phase !== "idle"}
+      onstart={start}
+      onmeeting={startMeeting}
+      onresume={continueFrom}
+      onopen={() => (view = "library")}
+      onlibrary={() => (view = "library")}
+    />
   {:else}
     <TopBar
       bind:name
@@ -376,6 +428,9 @@
       onrename={(n) => api?.rename(n)}
       onsource={setSource}
     />
+    {#if status !== "ready"}
+      <div class="closebar"><button class="quiet" onclick={closeTranscript} disabled={phase.phase === "ending"}>Close transcript</button></div>
+    {/if}
     {#if canTitle}
       <div class="titleidea">
         {#if titleIdea}
@@ -432,15 +487,21 @@
       canSummarize={status === "ready" && hasTranscript}
       summarizeHint={status !== "ready" ? "Available after a session ends" : hasTranscript ? "Summarize your latest transcript" : "No transcript to summarize yet"}
     />
-    <Controls
-      {status}
-      canStart={model.ready}
-      onstart={start}
-      onpause={() => api?.pause()}
-      onresume={() => api?.resume()}
-      onend={end}
-      {phase}
-    />
+{#if !home}
+        <Controls
+        {status}
+        held={held && view === "main"}
+        canStart={model.ready}
+        onstart={start}
+        onclose={closeTranscript}
+        onresumelast={() => lastEntry && continueFrom(lastEntry)}
+        canResumeLast={!!lastEntry}
+        onpause={() => api?.pause()}
+        onresume={() => api?.resume()}
+        onend={end}
+        {phase}
+      />
+    {/if}
   </div>
   {#if askOpen && assistant?.enabled && view === "main"}
     <Ask
@@ -474,6 +535,9 @@
     position: absolute; left: clamp(1.5rem, 4vw, 4rem); bottom: 4.5rem; z-index: 10; display: grid; gap: 0.35rem; min-width: 14rem;
     padding: 0.75rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); box-shadow: var(--shadow);
   }
+  .closebar { display: flex; justify-content: flex-end; margin-bottom: -0.5rem; }
+  .closebar button { padding: 0.35rem 0.9rem; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted); font-size: 0.9rem; }
+  .closebar button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
   .titleidea { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
   .titleidea button { padding: 0.35rem 0.75rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text); }
   .titleidea button:hover:not(:disabled) { background: var(--accent-soft); }

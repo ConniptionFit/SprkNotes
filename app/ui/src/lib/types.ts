@@ -196,3 +196,15 @@ export interface ManagedPrefs {
   locked: { [key: string]: string };
   defaults: { [key: string]: string };
 }
+
+/** A calendar meeting shown as a tile on Home. Only present when Outlook can be read. */
+export type HomeMeeting = {
+  id: string;
+  subject: string;
+  /** Epoch seconds. */
+  start: number;
+  end: number;
+  /** "Teams", "Zoom", a room name, or empty. */
+  where: string;
+  people: number;
+};
