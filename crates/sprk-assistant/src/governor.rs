@@ -29,7 +29,7 @@ impl Tier {
     pub fn headroom_mb(self) -> u64 {
         match self {
             Self::Off | Self::Titles => 1024,
-            Self::Light => 2048,
+            Self::Light => 1024,
             Self::Standard => 3072,
         }
     }
@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn drops_a_tier_under_memory_pressure_then_refuses() {
         let p = installed();
-        // Standard needs 3300 + 3072, Light needs 1800 + 2048, Titles needs 700 + 1024.
+        // Standard needs 3300 + 3072, Light needs 1800 + 1024, Titles needs 700 + 1024.
         let c = choose_pack(4000, Tier::Standard, Tier::Standard, &p).unwrap();
         assert_eq!(c.tier, Tier::Light);
         let c = choose_pack(2000, Tier::Standard, Tier::Standard, &p).unwrap();
