@@ -137,8 +137,8 @@ Picked from four interactive mock-ups (A desktop twin, B bottom tabs, C control 
 4. The model download runs inside the app, so it stops if Android closes SprkNotes in the background. A foreground
    service with a progress notification would let it finish with the screen off.
 
-## Amendment 2026-11-29: first release, Pixel 11 Pro XL
-John now has a Google Pixel 11 Pro XL and approved publishing an Android build to the **alpha** channel (this lifts the
+## Amendment 2026-11-29: first release
+John approved publishing an Android build to the **alpha** channel (this lifts the
 "no APK without John's yes" gate for alphas; beta and stable still need his word).
 - **Distribution for alpha:** the signed arm64 APK is a release asset next to the Windows files, signed with one key kept in
   repository secrets (docs/releasing.md). Company phones still use the MDM path in Decision 5.
@@ -147,6 +147,5 @@ John now has a Google Pixel 11 Pro XL and approved publishing an Android build t
 - **Foreground service (Decision 5, now built):** a `microphone` foreground service shows "SprkNotes is transcribing" while a
   session is open, started and stopped by the page through a small `SprkAndroid` bridge in `MainActivity`. The screen stays
   on only while transcribing (Wake Lock). Notification Pause and End buttons are still to come.
-- **Pixel tuning:** native libraries are built and checked for 16 KB pages; landscape and cut-out insets; Back closes Settings.
-  The Qualcomm NPU notes in Decision 2 do not apply to a Pixel (Tensor); the CPU path is used.
+- **Large-phone tuning:** native libraries are built and checked for 16 KB pages; landscape and cut-out insets; Back closes Settings.
 - **Still open:** a test on the real phone; the Library; the Light tier; background-safe model download; an in-app updater.
