@@ -62,7 +62,10 @@ fn newest_in(stores: &[&ModelStore], spec: &str) -> Option<Installed> {
     let mut best: Option<Installed> = None;
     for s in stores {
         for i in s.list().into_iter().filter(|i| i.id == spec) {
-            if best.as_ref().is_none_or(|b| i.version > b.version) {
+            if best
+                .as_ref()
+                .is_none_or(|b| crate::store::cmp_version(&i.version, &b.version).is_gt())
+            {
                 best = Some(i);
             }
         }
@@ -77,13 +80,18 @@ pub fn resolve(
     validate: &dyn Fn(&Installed) -> Result<(), String>,
 ) -> Result<Resolution, ResolveError> {
     let mut candidates: Vec<(Installed, Why)> = Vec::new();
-    let all: Vec<&ModelStore> = [stores.machine, stores.user, stores.bundled]
-        .into_iter()
-        .flatten()
-        .collect();
+    let user_allowed = policy.allow_user_models || !policy.policy_present;
+    let pin_stores: Vec<&ModelStore> = [
+        stores.machine,
+        user_allowed.then_some(stores.user).flatten(),
+        stores.bundled,
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
 
     if let Some(p) = &policy.pinned {
-        if let Some(i) = newest_in(&all, p) {
+        if let Some(i) = newest_in(&pin_stores, p) {
             candidates.push((i, Why::Pinned));
         }
     }
@@ -98,7 +106,7 @@ pub fn resolve(
         }
     }
     if let Some(u) = stores.user {
-        if policy.allow_user_models || !policy.policy_present {
+        if user_allowed {
             if let Some(a) = u.active() {
                 if let Some(i) = u.get(&a.active) {
                     candidates.push((i, Why::UserActive));
@@ -113,7 +121,7 @@ pub fn resolve(
         let pick = b.active().and_then(|a| b.get(&a.active)).or_else(|| {
             b.list()
                 .into_iter()
-                .max_by(|x, y| x.version.cmp(&y.version))
+                .max_by(|x, y| crate::store::cmp_version(&x.version, &y.version))
         });
         if let Some(i) = pick {
             candidates.push((i, Why::Bundled));

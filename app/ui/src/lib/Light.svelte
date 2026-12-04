@@ -13,10 +13,9 @@
 <span
   class="light {status}"
   role="status"
-  aria-label={label[status]}
   title={label[status]}
   style:--size="{size}px"
-></span>
+><span class="sr-only">{label[status]}</span></span>
 
 <style>
   /* Status is never colour alone: ready = ring, transcribing = solid dot with a halo,

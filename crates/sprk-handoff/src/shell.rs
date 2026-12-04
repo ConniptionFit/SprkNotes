@@ -4,7 +4,7 @@
 #![allow(unsafe_code)]
 use crate::Launcher;
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HANDLE, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -44,7 +44,8 @@ fn set_clipboard_once(owner: HWND, text: &str) -> bool {
     let bytes = data.len() * 2;
     // SAFETY: standard clipboard sequence. The global block is allocated movable, locked only
     // while copying `bytes` bytes into it (its size), then unlocked and handed to the clipboard,
-    // which owns it after a successful SetClipboardData. The clipboard is always closed.
+    // which owns it after a successful SetClipboardData. On any failure before SetClipboardData
+    // succeeds, GlobalFree frees the allocation. The clipboard is always closed.
     unsafe {
         if OpenClipboard(owner).is_err() {
             return false;
@@ -54,11 +55,15 @@ fn set_clipboard_once(owner: HWND, text: &str) -> bool {
             let h = GlobalAlloc(GMEM_MOVEABLE, bytes).ok()?;
             let p = GlobalLock(h);
             if p.is_null() {
+                let _ = GlobalFree(h);
                 return None;
             }
             std::ptr::copy_nonoverlapping(data.as_ptr().cast::<u8>(), p.cast::<u8>(), bytes);
             let _ = GlobalUnlock(h);
-            SetClipboardData(CF_UNICODETEXT, HANDLE(h.0)).ok()?;
+            if SetClipboardData(CF_UNICODETEXT, HANDLE(h.0)).is_err() {
+                let _ = GlobalFree(h);
+                return None;
+            }
             Some(())
         })()
         .is_some();

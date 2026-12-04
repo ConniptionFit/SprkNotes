@@ -140,6 +140,13 @@ fn overlaps(a: &Segment, b: &Segment) -> bool {
 /// "Okay,", "um") that start while a remote line is being spoken are bleed (`SOFT_WORDS`).
 /// Other one-word lines only by the first test.
 pub fn is_bleed(me: &Segment, remote: &[Segment], threshold: f64) -> bool {
+    is_bleed_with(me, remote, threshold, true)
+}
+
+/// Like [`is_bleed`], with `soft_bleed` gating the overlapping filler-word drop (`SOFT_WORDS`).
+/// Disabled when no acoustic speaker-to-mic bleed is present (e.g., headsets) so legitimate
+/// overlapping affirmations ("Yes.", "Okay.") are never dropped.
+pub fn is_bleed_with(me: &Segment, remote: &[Segment], threshold: f64, soft_bleed: bool) -> bool {
     if me.speaker != crate::Speaker::Me {
         return false;
     }
@@ -154,7 +161,7 @@ pub fn is_bleed(me: &Segment, remote: &[Segment], threshold: f64) -> bool {
         return true;
     }
     let mine = tokens(&me.text);
-    if soft_line_is_bleed(me, &mine, &near) {
+    if soft_bleed && soft_line_is_bleed(me, &mine, &near) {
         return true;
     }
     if short_line_is_bleed(me, &mine, &near) {
@@ -360,5 +367,26 @@ mod tests {
         let long = seg(Speaker::Me, 11_000, 12_500, "so yeah okay right");
         assert!(!is_bleed(&real, &remote, DEFAULT_THRESHOLD));
         assert!(!is_bleed(&long, &remote, DEFAULT_THRESHOLD));
+    }
+
+    #[test]
+    fn headset_mode_keeps_affirmations_during_remote_speech() {
+        let remote = [seg(
+            Speaker::Others,
+            10_000,
+            16_000,
+            "we should ship the fix on thursday after the review board signs off",
+        )];
+        for t in ["Yes.", "Okay.", "Yeah.", "Right.", "Uh-huh."] {
+            let me = seg(Speaker::Me, 12_000, 12_400, t);
+            assert!(
+                !is_bleed_with(&me, &remote, DEFAULT_THRESHOLD, false),
+                "headset mode should keep {t}"
+            );
+            assert!(
+                is_bleed_with(&me, &remote, DEFAULT_THRESHOLD, true),
+                "speaker mode should drop {t}"
+            );
+        }
     }
 }

@@ -19,7 +19,11 @@ die() { echo "release-version: $*" >&2; exit 1; }
 base_of() { echo "${1%%-*}"; }
 channel_of() { case "$1" in *-alpha.*) echo alpha ;; *-beta.*) echo beta ;; *) echo stable ;; esac; }
 tags() { git tag -l 'v[0-9]*' | sed 's/^v//' | grep -E "$RE_VER" || true; }
-vsort() { sort -t. -k1,1n -k2,2n -k3,3n; }
+keyed() {
+  awk -F'[.-]' '{ s = ($0 ~ /-alpha\./) ? 1 : ($0 ~ /-beta\./) ? 2 : 3
+    printf "%06d%06d%06d%d%06d %s\n", $1, $2, $3, s, (s < 3 ? $5 : 0), $0 }'
+}
+vsort() { keyed | sort | cut -d' ' -f2; }
 workspace_version() { sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\(.*\)"/\1/p}' Cargo.toml; }
 # Highest N for tags of one base and one channel (0 when none).
 max_n() { tags | sed -n "s/^$(echo "$1" | sed 's/\./\\./g')-$2\.\([0-9]*\)$/\1/p" | sort -n | tail -1 | grep . || echo 0; }
@@ -67,9 +71,6 @@ case "$cmd" in
 
   prev)
     tag="${1:?tag}"; shift; only_stable=0; [ "${1:-}" = "--stable" ] && only_stable=1
-    # Sort key by SemVer precedence: for one X.Y.Z, alpha < beta < stable.
-    keyed() { awk -F'[.-]' '{ s = ($0 ~ /-alpha\./) ? 1 : ($0 ~ /-beta\./) ? 2 : 3
-      printf "%06d%06d%06d%d%06d %s\n", $1, $2, $3, s, (s < 3 ? $5 : 0), $0 }'; }
     mine=$(echo "${tag#v}" | keyed | cut -d' ' -f1)
     list=$(tags); [ "$only_stable" = 1 ] && list=$(echo "$list" | { grep -v -- '-' || true; })
     echo "$list" | keyed | sort | awk -v k="$mine" '$1 < k { last = $2 } END { if (last) print "v" last }' ;;
@@ -87,11 +88,11 @@ case "$cmd" in
     case "$ch" in beta) pat='alpha' ;; stable) pat='alpha beta' ;; esac
     src=""
     for p in $pat; do
-      c=$(git tag -l "v$b-$p.*" | sed 's/^v//' | sort -t. -k4,4n | tail -1)
+      c=$(git tag -l "v$b-$p.*" | sed 's/^v//' | vsort | tail -1)
       [ -n "$c" ] && { [ "$p" = beta ] && { src="v$c"; break; }; [ -z "$src" ] && src="v$c"; }
     done
     if [ -z "$src" ]; then echo "guard: no earlier pre-release of $b (a hotfix?), skipping"; exit 0; fi
-    allowed='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|app/src-tauri/Cargo\.(toml|lock)|app/ui/package(-lock)?\.json)$'
+    allowed='^(Cargo\.toml|Cargo\.lock|CHANGELOG\.md|app/src-tauri/Cargo\.(toml|lock)|app/ui/package(-lock)?\.json|crates/sprk-assistant-llama/Cargo\.(toml|lock))$'
     bad=$(git diff --name-only "$src" "$tag" | grep -vE "$allowed" || true)
     if [ -n "$bad" ]; then
       echo "guard: $tag is not the tested build $src plus a version bump. Changed beyond version files:" >&2

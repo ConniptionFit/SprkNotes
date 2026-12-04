@@ -1,9 +1,9 @@
 # ADR-017: Custom words
 
-Status: accepted (2026-11-26, John's request)
+Status: accepted (2026-11-26, product owner request)
 
 ## Context
-People need names, medicines and product names spelled right ("metoprolol", a colleague's surname, the company name). There was no custom vocabulary. John asked for a **Custom words** list in Settings, an admin policy key, and the two lists combined.
+People need names, medicines and product names spelled right ("metoprolol", a colleague's surname, the company name). There was no custom vocabulary. The product owner asked for a **Custom words** list in Settings, an admin policy key, and the two lists combined.
 
 Spike against the pinned engine (sherpa-onnx 2.0.1, `scripts/fetch-sherpa.sh` `VER=` and the `sherpa-onnx = "=2.0.1"` binding; sources read at the `v2.0.1` tag, nothing downloaded into the build):
 - The NeMo transducer recognizer (`offline-recognizer-transducer-nemo-impl.h`) supports `decoding_method=modified_beam_search` with hotwords for TDT models (`OfflineTransducerModifiedBeamSearchNeMoDecoder`, `IsTDT()` passed through). Greedy search stays the default.

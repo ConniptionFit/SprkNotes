@@ -1,9 +1,9 @@
 # ADR-006: Live captions
 
-Status: accepted (2026-11-19, John's request)
+Status: accepted (2026-11-19, product owner request)
 
 ## Context
-Committed transcript lines appear after the commit delay and after a finished utterance, so a speaker is heard well before they are read. John wants real-time captions in the overlay: Others by default, Me optional.
+Committed transcript lines appear after the commit delay and after a finished utterance, so a speaker is heard well before they are read. The product owner wants real-time captions in the overlay: Others by default, Me optional.
 
 ## Decision
 - A caption is a transient view of speech in progress. It is never committed, written to the transcript, logged or kept after it is replaced (hard rules 1, 4, 6, 13 unchanged). The committed transcript still comes only from finished VAD utterances.

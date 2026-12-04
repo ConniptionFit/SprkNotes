@@ -10,6 +10,7 @@ pub struct TranscriptWriter {
     path: PathBuf,
     file: File,
     sidecar: Option<File>,
+    sidecar_path: Option<PathBuf>,
     meta: Meta,
     last_speaker: Option<String>,
     next_id: u64,
@@ -70,19 +71,20 @@ impl TranscriptWriter {
         head.push_str("## Transcript\n\n");
         file.write_all(head.as_bytes())?;
         file.sync_data()?;
-        let sidecar = match sidecar {
+        let (sidecar, sidecar_path) = match sidecar {
             Some(p) => {
                 if let Some(dir) = p.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                Some(open_append(&p, false)?)
+                (Some(open_append(&p, true)?), Some(p))
             }
-            None => None,
+            None => (None, None),
         };
         Ok(Self {
             path,
             file,
             sidecar,
+            sidecar_path,
             meta,
             last_speaker: None,
             next_id: 1,
@@ -138,19 +140,20 @@ impl TranscriptWriter {
         };
         rewrite_head(&path, &meta)?;
         let file = open_append(&path, false)?;
-        let sidecar = match sidecar {
+        let (sidecar, sidecar_path) = match sidecar {
             Some(p) => {
                 if let Some(dir) = p.parent() {
                     std::fs::create_dir_all(dir)?;
                 }
-                Some(open_append(&p, false)?)
+                (Some(open_append(&p, false)?), Some(p))
             }
-            None => None,
+            None => (None, None),
         };
         let mut w = Self {
             path,
             file,
             sidecar,
+            sidecar_path,
             meta,
             last_speaker: None,
             next_id: parsed.segments.len() as u64 + 1,
@@ -220,7 +223,7 @@ impl TranscriptWriter {
         Ok(())
     }
 
-    /// Move the open file to a new path (same directory rules decided by the caller).
+    /// Move the open file (and its JSONL sidecar, if any) to a new path.
     pub fn rename(
         &mut self,
         new_path: PathBuf,
@@ -231,8 +234,20 @@ impl TranscriptWriter {
         if source < self.meta.name_source {
             return Ok(());
         }
-        std::fs::rename(&self.path, &new_path)?;
-        self.path = new_path;
+        if new_path != self.path {
+            std::fs::rename(&self.path, &new_path)?;
+            if let (Some(old_sc), Some(stem)) = (self.sidecar_path.as_ref(), new_path.file_stem()) {
+                if let Some(dir) = old_sc.parent() {
+                    let mut name = stem.to_os_string();
+                    name.push(".jsonl");
+                    let new_sc = dir.join(name);
+                    if new_sc != *old_sc && std::fs::rename(old_sc, &new_sc).is_ok() {
+                        self.sidecar_path = Some(new_sc);
+                    }
+                }
+            }
+            self.path = new_path;
+        }
         self.meta.title = new_title.to_string();
         self.meta.name_source = source;
         Ok(())
@@ -522,6 +537,29 @@ mod tests {
         let text = std::fs::read_to_string(p).unwrap();
         assert!(text.contains("fallback@2026.10.0"), "{text}");
         assert!(!text.contains("test-engine"), "{text}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn rename_moves_sidecar_alongside_transcript() {
+        let d = tmpdir("rename-sidecar");
+        let old_sc = d.join(".sprknotes").join("a.jsonl");
+        let new_sc = d.join(".sprknotes").join("b.jsonl");
+        let mut w =
+            TranscriptWriter::create(d.join("a.md"), Some(old_sc.clone()), meta(), None).unwrap();
+        w.append_statement(1_000, 2_500, "Me", "mic", "hello")
+            .unwrap();
+        w.rename(d.join("b.md"), "Named", NameSource::User).unwrap();
+        assert!(d.join("b.md").exists() && !d.join("a.md").exists());
+        assert!(new_sc.exists() && !old_sc.exists());
+        w.append_statement(3_000, 4_000, "Others", "system", "hi")
+            .unwrap();
+        let p = w.finalize("e", "0:00:04", Status::Complete).unwrap();
+        let md = std::fs::read_to_string(p).unwrap();
+        let sc = std::fs::read_to_string(&new_sc).unwrap();
+        let parsed = crate::parse::Parsed::parse(&md, Some(&sc));
+        assert_eq!(parsed.segments.len(), 2);
+        assert_eq!(parsed.segments[1].end_ms, 4_000);
         std::fs::remove_dir_all(d).unwrap();
     }
 

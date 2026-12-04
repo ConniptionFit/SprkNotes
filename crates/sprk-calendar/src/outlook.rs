@@ -9,13 +9,35 @@ use crate::{Busy, CalendarProvider, Meeting};
 use chrono::{Local, LocalResult, NaiveDate, TimeZone};
 use windows::core::{IUnknown, Interface, BSTR, GUID, PCWSTR, VARIANT};
 use windows::Win32::System::Com::{
-    CLSIDFromProgID, CoCreateInstance, CoInitializeEx, IDispatch, CLSCTX_LOCAL_SERVER,
-    COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD, DISPATCH_PROPERTYGET,
-    DISPATCH_PROPERTYPUT, DISPPARAMS,
+    CLSIDFromProgID, CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, DISPATCH_FLAGS, DISPATCH_METHOD,
+    DISPATCH_PROPERTYGET, DISPATCH_PROPERTYPUT, DISPPARAMS,
 };
 use windows::Win32::System::Ole::DISPID_PROPERTYPUT;
 
 const LOCALE_USER_DEFAULT: u32 = 0x0400;
+
+struct ComGuard(bool);
+
+impl ComGuard {
+    fn init_sta() -> Self {
+        // SAFETY: standard STA COM initialization for the current thread; CoUninitialize is
+        // called on Drop only when CoInitializeEx returned S_OK or S_FALSE.
+        let ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self(ok)
+    }
+}
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: matches a successful CoInitializeEx on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
 
 /// Late-bound call: `obj.name(args)` or property get/put.
 fn call(obj: &IDispatch, name: &str, flags: DISPATCH_FLAGS, args: &[VARIANT]) -> Option<VARIANT> {
@@ -90,7 +112,9 @@ fn as_date(v: &VARIANT) -> Option<f64> {
 }
 
 fn as_dispatch(v: &VARIANT) -> Option<IDispatch> {
-    IUnknown::try_from(v).ok()?.cast::<IDispatch>().ok()
+    IDispatch::try_from(v)
+        .ok()
+        .or_else(|| IUnknown::try_from(v).ok()?.cast::<IDispatch>().ok())
 }
 
 fn v_str(s: &str) -> VARIANT {
@@ -127,11 +151,7 @@ pub struct OutlookCom;
 
 impl OutlookCom {
     fn read(&self, from: i64, to: i64) -> Option<Vec<Meeting>> {
-        // SAFETY: standard COM init for this thread; a repeat call or a different apartment
-        // model returns an error we deliberately ignore.
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
+        let _com = ComGuard::init_sta();
         let prog: Vec<u16> = "Outlook.Application\0".encode_utf16().collect();
         // SAFETY: `prog` is NUL-terminated and outlives the call.
         let clsid = unsafe { CLSIDFromProgID(PCWSTR(prog.as_ptr())) }.ok()?;
@@ -151,13 +171,14 @@ impl OutlookCom {
             &[v_i32(9)],
         )?)?;
         let items = as_dispatch(&get(&folder, "Items")?)?;
+        // Per Outlook MAPI docs, Sort("[Start]") must run BEFORE IncludeRecurrences = true.
+        call(&items, "Sort", DISPATCH_METHOD, &[v_str("[Start]")])?;
         call(
             &items,
             "IncludeRecurrences",
             DISPATCH_PROPERTYPUT,
             &[v_bool(true)],
         )?;
-        call(&items, "Sort", DISPATCH_METHOD, &[v_str("[Start]")])?;
         let filter = format!(
             "[Start] <= '{}' AND [End] >= '{}'",
             restrict_time(to)?,
@@ -169,17 +190,17 @@ impl OutlookCom {
             DISPATCH_METHOD,
             &[v_str(&filter)],
         )?)?;
-        let count = as_i32(&get(&found, "Count")?);
+        // With IncludeRecurrences = true, Items.Count is unreliable; iterate with GetFirst/GetNext.
         let mut out = Vec::new();
-        for i in 1..=count.min(200) {
-            let Some(item) =
-                call(&found, "Item", DISPATCH_METHOD, &[v_i32(i)]).and_then(|v| as_dispatch(&v))
-            else {
-                continue;
+        let mut cur = call(&found, "GetFirst", DISPATCH_METHOD, &[]).and_then(|v| as_dispatch(&v));
+        for i in 1..=200 {
+            let Some(item) = cur else {
+                break;
             };
             if let Some(m) = read_item(&item, i) {
                 out.push(m);
             }
+            cur = call(&found, "GetNext", DISPATCH_METHOD, &[]).and_then(|v| as_dispatch(&v));
         }
         Some(out)
     }

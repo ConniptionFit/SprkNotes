@@ -1,9 +1,9 @@
 # ADR-008: Caption lock-in, display delay and bottom-anchored transcript
 
-Status: accepted (2026-11-20, John chose "Typewriter + sentence lock"). Builds on ADR-006 and ADR-007; replaces how ADR-007 decides which words are settled. Research and mockups: `redesign/livelock/` in the project files.
+Status: accepted (2026-11-20, the product owner chose "Typewriter + sentence lock"). Builds on ADR-006 and ADR-007; replaces how ADR-007 decides which words are settled. Research and mockups: `redesign/livelock/` in the project files.
 
 ## Context
-Non-stop speech (a lecture, a video) never gives the voice detector a pause, so the live line grew for minutes. The 10 s decode window also slides, so the "leading words both decodes agree on" rule of ADR-007 broke as the window's left edge moved, and the whole line showed as unsure. John wants words typed out quickly, confident text in the normal color that stays, sentences that lock in, a short delay (under 1 s) for steadier text, and a transcript that fills from the bottom.
+Non-stop speech (a lecture, a video) never gives the voice detector a pause, so the live line grew for minutes. The 10 s decode window also slides, so the "leading words both decodes agree on" rule of ADR-007 broke as the window's left edge moved, and the whole line showed as unsure. The product owner wants words typed out quickly, confident text in the normal color that stays, sentences that lock in, a short delay (under 1 s) for steadier text, and a transcript that fills from the bottom.
 
 ## Decision
 - **Align, do not slide.** Each hypothesis is lined up with the last locked words (up to 8, at least 2 matching), so only words after them are new. The window moving forward no longer unsettles anything.

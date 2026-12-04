@@ -92,6 +92,12 @@ mod phone {
     }
 
     pub fn run() {
+        // Panic messages can carry text from anywhere: report only file:line (CLAUDE.md rule 4).
+        std::panic::set_hook(Box::new(|info| {
+            if let Some(l) = info.location() {
+                eprintln!("panic at {}:{}", l.file(), l.line());
+            }
+        }));
         let state = Sessions::default();
         // The phone never captures "Others" (see the module docs).
         let _ = state.set_source(Source::System, false);
@@ -136,7 +142,7 @@ mod phone {
         let a = app.clone();
         let r = tauri::async_runtime::spawn_blocking(move || start_blocking(a, name))
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|_| "Could not start the session.".to_string())
             .and_then(|r| r);
         emit_phase(&app, "idle", None);
         r
@@ -147,7 +153,7 @@ mod phone {
         let roots = roots(&app);
         let root = data_dir(&app)?.join("Transcripts");
         app.state::<Sessions>().start(|devices| {
-            let loaded = models::load_active(&roots, VERSION)?;
+            let loaded = models::load_active_with(&roots, &policy(), VERSION)?;
             Ok(Launch {
                 params: StartParams {
                     root,
@@ -222,7 +228,10 @@ mod phone {
     /// into the app's storage, verified exactly as on the desktop (ADR-005). Returns at once;
     /// progress and the result arrive as `model-download` events.
     #[tauri::command]
-    fn model_download(app: AppHandle) -> Result<(), String> {
+    fn model_download(app: AppHandle, state: State<Sessions>) -> Result<(), String> {
+        if state.busy() {
+            return Err("End the current session before downloading a model.".into());
+        }
         if DOWNLOADING.swap(true, Ordering::SeqCst) {
             return Err("A download is already running.".into());
         }
@@ -250,7 +259,7 @@ mod phone {
         let a = app.clone();
         let r = tauri::async_runtime::spawn_blocking(move || a.state::<Sessions>().end())
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|_| "Could not end the session.".to_string())
             .and_then(|r| r);
         emit_phase(&app, "idle", None);
         r

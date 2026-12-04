@@ -122,15 +122,72 @@ impl Default for TitleRules {
     fn default() -> Self {
         Self {
             strip_suffixes: vec![" | Microsoft Teams".into(), " - Microsoft Teams".into()],
-            group_keywords: vec!["meeting".into(), "group".into(), "call with".into()],
+            group_keywords: vec![
+                "meeting".into(),
+                "group".into(),
+                "call with".into(),
+                "sync".into(),
+                "standup".into(),
+                "stand-up".into(),
+                "review".into(),
+                "all hands".into(),
+                "huddle".into(),
+                "briefing".into(),
+                "sprint".into(),
+                "planning".into(),
+                "retro".into(),
+                "training".into(),
+                "demo".into(),
+                "weekly".into(),
+                "daily".into(),
+                "monthly".into(),
+                "quarterly".into(),
+                "staff".into(),
+                "team".into(),
+                "town hall".into(),
+                "kickoff".into(),
+                "check-in".into(),
+                "checkin".into(),
+                "status".into(),
+                "update".into(),
+                "workshop".into(),
+                "webinar".into(),
+                "triage".into(),
+                "debrief".into(),
+                "onboarding".into(),
+                "interview".into(),
+                "committee".into(),
+                "roadmap".into(),
+                "budget".into(),
+            ],
             not_a_call: vec![
                 "microsoft teams".into(),
                 "teams".into(),
                 "calendar".into(),
                 "chat".into(),
+                "activity".into(),
+                "calls".into(),
             ],
         }
     }
+}
+
+/// Non-call Teams window prefixes (popped-out chats, activity feeds, or call history).
+const NOT_CALL_PREFIXES: [&str; 5] = [
+    "chat | ",
+    "activity | ",
+    "calls | ",
+    "calendar | ",
+    "feed | ",
+];
+
+fn contains_word_or_phrase(haystack: &str, needle: &str) -> bool {
+    if needle.contains(' ') {
+        return haystack.contains(needle);
+    }
+    haystack
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .any(|w| w == needle)
 }
 
 fn looks_like_person(s: &str) -> bool {
@@ -156,13 +213,13 @@ pub fn parse_call_title(title: &str, rules: &TitleRules) -> Observation {
         return Observation::Unknown;
     }
     let lower = t.to_lowercase();
-    if rules.not_a_call.contains(&lower) {
+    if rules.not_a_call.contains(&lower) || NOT_CALL_PREFIXES.iter().any(|p| lower.starts_with(p)) {
         return Observation::Unknown;
     }
     if rules
         .group_keywords
         .iter()
-        .any(|k| lower.contains(k.as_str()))
+        .any(|k| contains_word_or_phrase(&lower, k))
     {
         return Observation::Group;
     }
@@ -332,6 +389,35 @@ mod tests {
         assert_eq!(
             parse_call_title("Mary-Jane O'Neil - Microsoft Teams", &r),
             Observation::OneToOne("Mary-Jane O'Neil".into())
+        );
+    }
+
+    #[test]
+    fn popped_out_chats_and_group_nouns_are_never_named_as_people() {
+        let r = TitleRules::default();
+        assert_eq!(
+            parse_call_title("Chat | Sam Sample | Microsoft Teams", &r),
+            Observation::Unknown
+        );
+        assert_eq!(
+            parse_call_title("Activity | Microsoft Teams", &r),
+            Observation::Unknown
+        );
+        assert_eq!(
+            parse_call_title("Weekly Sync | Microsoft Teams", &r),
+            Observation::Group
+        );
+        assert_eq!(
+            parse_call_title("All Hands | Microsoft Teams", &r),
+            Observation::Group
+        );
+        assert_eq!(
+            parse_call_title("Daily Standup | Microsoft Teams", &r),
+            Observation::Group
+        );
+        assert_eq!(
+            parse_call_title("Design Review | Microsoft Teams", &r),
+            Observation::Group
         );
     }
 }

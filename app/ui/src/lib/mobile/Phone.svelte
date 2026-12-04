@@ -8,6 +8,7 @@
   import Segmented from "../Segmented.svelte";
   import SourceButton from "../SourceButton.svelte";
   import type { DownloadProgress, Line, ModelStatus, Phase, Status } from "../types";
+  import { Rows, type Row } from "../live";
   import { CLOCK_START, elapsed, hms, hold, run, type Clock } from "./clock";
   import { createKeepAlive } from "./keepAlive";
 
@@ -16,6 +17,8 @@
   let status = $state<Status>("ready");
   let phase = $state<Phase>({ phase: "idle" });
   let lines = $state<Line[]>([]);
+  const locked = new Rows();
+  let liveRows = $state<Row[]>([]);
   let live = $state("");
   let level = $state(0);
   let name = $state("");
@@ -82,7 +85,7 @@
     if (el) follow = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
   }
   $effect(() => {
-    void [lines.length, live];
+    void [lines.length, liveRows.length, live];
     const el = list;
     if (el && follow) queueMicrotask(() => (el.scrollTop = el.scrollHeight));
   });
@@ -97,17 +100,32 @@
     offs.push(
       await b.onLine((l) => {
         lines = [...lines, l];
-        if (l.kind === "statement") live = "";
+        if (l.kind === "statement") {
+          locked.line(l.speaker, l.text);
+          liveRows = [...locked.rows];
+          live = "";
+        }
       }),
     );
-    offs.push(await b.onCaption((c) => (live = c.final ? "" : c.text)));
+    offs.push(
+      await b.onCaption((c) => {
+        const t = Date.now();
+        locked.caption(c, t, hms(elapsed(clock, t)));
+        liveRows = [...locked.rows];
+        live = c.final ? "" : c.text;
+      }),
+    );
     offs.push(await b.onLevels((l) => (level = l[0] ?? 0)));
     offs.push(
       await b.onStatus((s) => {
         const t = Date.now();
         if (s === "transcribing") clock = run(clock, t);
         else clock = hold(clock, t);
-        if (s === "ready") live = "";
+        if (s === "ready") {
+          live = "";
+          locked.clear();
+          liveRows = [];
+        }
         status = s;
       }),
     );
@@ -135,6 +153,8 @@
 
   async function start() {
     lines = [];
+    locked.clear();
+    liveRows = [];
     live = "";
     clock = CLOCK_START;
     follow = true;
@@ -143,6 +163,8 @@
       await api?.start(name.trim());
     } catch (e) {
       say(String(e));
+    } finally {
+      phase = { phase: "idle" };
     }
   }
 
@@ -212,7 +234,7 @@
   </header>
 
   {#if screen === "live"}
-    <div class="lines" bind:this={list} onscroll={onScroll} aria-live="polite">
+    <div class="lines" bind:this={list} onscroll={onScroll} role="log" aria-live="off" aria-label="Live transcript">
       {#if needsModel && !active}
         <div class="model">
           <p class="lbl">Get the speech model</p>
@@ -227,7 +249,7 @@
             <p class="sub">Your organization installs the speech model. Ask your administrator to set it up.</p>
           {/if}
         </div>
-      {:else if lines.length === 0 && !live}
+      {:else if lines.length === 0 && liveRows.length === 0 && !live}
         <p class="empty">{loadingText || "Lines appear here as people speak."}</p>
       {/if}
       {#each lines as l (l.id)}
@@ -240,6 +262,9 @@
         {:else}
           <p class="event"><span class="tm">{l.t}</span> {l.text}</p>
         {/if}
+      {/each}
+      {#each liveRows as r (r.uid)}
+        <div class="msg"><span class="tm">{r.t ?? ""}</span><p class="bub">{r.text}</p></div>
       {/each}
       {#if live}
         <div class="msg partial"><span class="tm now">live</span><p class="bub">{live}</p></div>
@@ -308,7 +333,7 @@
   .top { display: flex; align-items: center; gap: 4px; padding: 10px 10px 8px 20px; }
   .name, h1 { flex: 1; min-width: 0; margin: 0; font: inherit; font-size: 21px; font-weight: 650; color: var(--text); background: transparent; border: none; padding: 0; }
   .name::placeholder { color: var(--muted); }
-  .name:focus-visible { outline: none; }
+  .name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   .ib { width: 44px; height: 44px; border-radius: 999px; border: none; background: transparent; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); flex: none; }
   .ib svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .ib:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

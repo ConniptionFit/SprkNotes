@@ -147,7 +147,7 @@ mod tests {
 
     #[test]
     fn a_list_fixes_text_and_reports_whether_hints_took() {
-        let words = clean(["metoprolol", "Mertens"]);
+        let words = clean(["metoprolol", "Vance"]);
         for hints in [false, true] {
             let (mut e, last) = apply(Box::new(Fixed { hints }), &words);
             assert_eq!(last, LastSession { words: 2, hints });

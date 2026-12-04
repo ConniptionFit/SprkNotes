@@ -42,6 +42,26 @@ impl SharedControl {
         };
         self.0.store(v, Ordering::Relaxed);
     }
+
+    /// Update the control state unless it is already `Cancel`, so lag monitor updates can never
+    /// undo an explicit cancellation.
+    pub fn set_if_not_cancelled(&self, c: Control) {
+        let next = match c {
+            Control::Run => 0,
+            Control::Hold => 1,
+            Control::Cancel => 2,
+        };
+        let mut cur = self.0.load(Ordering::Relaxed);
+        while cur != 2 {
+            match self
+                .0
+                .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
 }
 
 impl RunControl for SharedControl {

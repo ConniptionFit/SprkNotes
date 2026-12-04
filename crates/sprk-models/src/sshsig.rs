@@ -71,6 +71,13 @@ pub fn parse_keys(text: &str) -> Vec<TrustedKey> {
         let Some(pos) = toks.iter().position(|t| *t == "ssh-ed25519") else {
             continue;
         };
+        // Reject lines where another key type appeared earlier (e.g. "ssh-ed25519" in a comment).
+        if toks[..pos]
+            .iter()
+            .any(|t| t.starts_with("ssh-") || t.starts_with("ecdsa-sha2-") || t.starts_with("sk-"))
+        {
+            continue;
+        }
         let Some(b64) = toks.get(pos + 1) else {
             continue;
         };
@@ -82,7 +89,9 @@ pub fn parse_keys(text: &str) -> Vec<TrustedKey> {
             continue;
         }
         if let Some(k) = r.string().and_then(|k| <[u8; 32]>::try_from(k).ok()) {
-            keys.push(TrustedKey(k));
+            if r.0.is_empty() {
+                keys.push(TrustedKey(k));
+            }
         }
     }
     keys
@@ -90,15 +99,21 @@ pub fn parse_keys(text: &str) -> Vec<TrustedKey> {
 
 fn dearmor(sig: &[u8]) -> Result<Vec<u8>, String> {
     let text = std::str::from_utf8(sig).map_err(|_| "signature is not text".to_string())?;
-    let body: String = text
-        .lines()
-        .map(str::trim)
-        .skip_while(|l| *l != BEGIN)
-        .skip(1)
-        .take_while(|l| *l != END)
-        .collect();
-    if body.is_empty() {
+    let mut lines = text.lines().map(str::trim);
+    if !lines.any(|l| l == BEGIN) {
         return Err("no SSH signature block".into());
+    }
+    let mut body = String::new();
+    let mut found_end = false;
+    for l in lines {
+        if l == END {
+            found_end = true;
+            break;
+        }
+        body.push_str(l);
+    }
+    if !found_end || body.is_empty() {
+        return Err("incomplete SSH signature block".into());
     }
     STANDARD
         .decode(body)
@@ -137,6 +152,12 @@ pub fn verify_in(
     let reserved = r.string().ok_or("truncated signature")?;
     let hash_alg = r.string().ok_or("truncated signature")?;
     let sig_blob = r.string().ok_or("truncated signature")?;
+    if !r.0.is_empty() {
+        return Err("trailing bytes in signature".into());
+    }
+    if !reserved.is_empty() {
+        return Err("unexpected reserved field in signature".into());
+    }
     if namespace != expected_namespace.as_bytes() {
         return Err("wrong signature namespace".into());
     }
@@ -153,6 +174,9 @@ pub fn verify_in(
         .string()
         .and_then(|k| k.try_into().ok())
         .ok_or("bad public key")?;
+    if !pk.0.is_empty() {
+        return Err("trailing bytes in public key".into());
+    }
     let key = TrustedKey(key_bytes);
     if !trusted.contains(&key) {
         return Err("signed by a key that is not trusted".into());
@@ -165,6 +189,9 @@ pub fn verify_in(
         .string()
         .and_then(|s| s.try_into().ok())
         .ok_or("bad signature length")?;
+    if !sr.0.is_empty() {
+        return Err("trailing bytes in signature blob".into());
+    }
     let mut signed = Vec::new();
     signed.extend_from_slice(MAGIC);
     put_string(&mut signed, namespace);

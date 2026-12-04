@@ -13,10 +13,14 @@ use sprk_asr::SharedEngine;
 use sprk_pipeline::host::{EngineSource, LoadedEngine};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// About what the loaded default model holds (see the module note).
 const WARM_MB: u64 = 1_000;
+/// Reclaim the ~1 GB warm speech model after 30 minutes idle between sessions (ADR-016).
+/// Window focus, mic activity, or Start re-warms it proactively.
+const IDLE_UNLOAD: Duration = Duration::from_secs(30 * 60);
 
 type Waiter = Sender<Result<LoadedEngine, String>>;
 
@@ -30,6 +34,7 @@ enum Slot {
         key: String,
         label: String,
         engine: SharedEngine,
+        last_touch: Instant,
     },
 }
 
@@ -80,7 +85,9 @@ impl Warm {
                 key: k,
                 label: l,
                 engine,
+                last_touch,
             } if *k == key && !engine.is_poisoned() => {
+                *last_touch = Instant::now();
                 return Ok((l.clone(), EngineSource::Ready(Box::new(engine.clone()))));
             }
             Slot::Loading { key: k, waiters } if *k == key => {
@@ -108,8 +115,9 @@ impl Warm {
         }
     }
 
-    /// Unload the warm model to free its memory, for the assistant between sessions. Only call
-    /// when no session runs. The next Start (or `ensure`) loads it again. True if it freed any.
+    /// Unload the warm model to free its memory, for the assistant between sessions or after
+    /// extended idle. Only call when no session runs. The next Start (or `ensure`) loads it
+    /// again. True if it freed any.
     pub fn release(&self) -> bool {
         let mut slot = self.lock();
         if matches!(&*slot, Slot::Ready { .. }) {
@@ -117,6 +125,21 @@ impl Warm {
             return true;
         }
         false
+    }
+
+    /// Mark recent activity so the idle timer starts counting from now.
+    pub fn touch(&self) {
+        if let Slot::Ready { last_touch, .. } = &mut *self.lock() {
+            *last_touch = Instant::now();
+        }
+    }
+
+    /// Unload the warm model if it has sat unused for `IDLE_UNLOAD`. Only call when no session runs.
+    fn unload_if_idle(&self) {
+        let mut slot = self.lock();
+        if matches!(&*slot, Slot::Ready { last_touch, .. } if last_touch.elapsed() >= IDLE_UNLOAD) {
+            *slot = Slot::Empty;
+        }
     }
 
     /// Load in the background unless the current model is loaded or loading already. Waits
@@ -130,8 +153,16 @@ impl Warm {
             return;
         };
         let mut slot = self.lock();
-        match &*slot {
-            Slot::Ready { key: k, engine, .. } if *k == key && !engine.is_poisoned() => return,
+        match &mut *slot {
+            Slot::Ready {
+                key: k,
+                engine,
+                last_touch,
+                ..
+            } if *k == key && !engine.is_poisoned() => {
+                *last_touch = Instant::now();
+                return;
+            }
             Slot::Loading { key: k, .. } if *k == key => return,
             _ => {}
         }
@@ -171,6 +202,7 @@ impl Warm {
                             key,
                             label: loaded.label,
                             engine,
+                            last_touch: Instant::now(),
                         };
                     }
                     Err(e) => {
@@ -183,6 +215,21 @@ impl Warm {
                 }
             });
     }
+}
+
+/// Start the idle reaper that releases the warm model after 30 minutes of inactivity between
+/// sessions, freeing ~1 GB when SprkNotes sits idle in the tray.
+pub fn start_idle_timer(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("sprk-warm-idle".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(60));
+            if session_running(&app) {
+                app.state::<Warm>().touch();
+            } else {
+                app.state::<Warm>().unload_if_idle();
+            }
+        });
 }
 
 /// Background preparation (app launch, after a model download, after "Check again"): run the

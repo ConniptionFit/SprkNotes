@@ -11,14 +11,33 @@ pub mod trust_win;
 
 pub use file::{expand_env, packed, policy_file, FilePolicy, PolicyFile};
 
+/// The system ProgramData folder. On Windows uses `SHGetKnownFolderPath(FOLDERID_ProgramData)`
+/// so a tampered `%ProgramData%` environment variable cannot redirect machine policy or stores.
+pub fn program_data_dir() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{
+            FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT,
+        };
+        // SAFETY: SHGetKnownFolderPath allocates a NUL-terminated UTF-16 string freed below with
+        // CoTaskMemFree; reading it with to_string() completes before freeing.
+        let raw =
+            unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, None) }.ok()?;
+        let s = unsafe { raw.to_string() }.ok();
+        unsafe { CoTaskMemFree(Some(raw.0.cast())) };
+        s.filter(|p| !p.is_empty()).map(std::path::PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("ProgramData").map(std::path::PathBuf::from)
+    }
+}
+
 /// `%ProgramData%\SprkNotes\policy.json`, the file form of admin policy (SPEC 10.2).
 pub fn machine_file() -> Option<std::path::PathBuf> {
-    let base = std::env::var_os("ProgramData")?;
-    Some(
-        std::path::PathBuf::from(base)
-            .join("SprkNotes")
-            .join("policy.json"),
-    )
+    let base = program_data_dir()?;
+    Some(base.join("SprkNotes").join("policy.json"))
 }
 
 /// The machine policy file, when there is one that only administrators can change. `Err` says why
@@ -161,6 +180,10 @@ pub struct AppPolicy {
     pub model_update_check: Option<bool>,
     /// https address of an internal mirror's `models-index.json`.
     pub model_index_url: Option<String>,
+    /// `<id>@<version>` or a bare id pinned by admin policy (SPEC 16.4).
+    pub pinned_model: Option<String>,
+    /// Whether user-store models are allowed when admin policy is present.
+    pub allow_user_models: Option<bool>,
     pub require_signed_models: Option<bool>,
     pub model_public_keys: Vec<String>,
     pub allowed_model_hashes: Vec<String>,
@@ -283,6 +306,8 @@ pub const KEYS: &[&str] = &[
     "ModelDownload",
     "ModelUpdateCheck",
     "ModelIndexUrl",
+    "PinnedModel",
+    "AllowUserModels",
     "RequireSignedModels",
     "ModelPublicKeys",
     "AllowedModelHashes",
@@ -408,6 +433,8 @@ impl AppPolicy {
             model_update_check: flag(s, "ModelUpdateCheck"),
             model_index_url: text("ModelIndexUrl")
                 .filter(|v| v.to_ascii_lowercase().starts_with("https://")),
+            pinned_model: text("PinnedModel"),
+            allow_user_models: flag(s, "AllowUserModels"),
             require_signed_models: flag(s, "RequireSignedModels"),
             model_public_keys: s.get_multi("ModelPublicKeys"),
             allowed_model_hashes: s
@@ -448,6 +475,11 @@ impl AppPolicy {
             transcript_retention_days: num(s, "TranscriptRetentionDays")
                 .filter(|n| *n <= MAX_RETENTION_DAYS),
         }
+    }
+
+    /// True when no admin policy value is set.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -528,7 +560,7 @@ mod tests {
             ("CommitDelaySeconds", "soon"),
             ("CalendarProvider", "graph"),
             ("AudioSourceExcludePatterns", "banking\n\n  vault  "),
-            ("CustomWords", "metoprolol\n\n  Charlie Mertens  "),
+            ("CustomWords", "metoprolol\n\n  Taylor Vance  "),
         ]));
         assert_eq!(p.call_context, Some(false));
         assert_eq!(p.name_one_to_one_speakers, Some(true));
@@ -536,7 +568,7 @@ mod tests {
         assert_eq!(p.commit_delay_seconds, None);
         assert_eq!(p.calendar_provider, None);
         assert_eq!(p.audio_source_exclude_patterns, vec!["banking", "vault"]);
-        assert_eq!(p.custom_words, vec!["metoprolol", "Charlie Mertens"]);
+        assert_eq!(p.custom_words, vec!["metoprolol", "Taylor Vance"]);
     }
 
     #[test]
@@ -624,7 +656,7 @@ mod tests {
         let p = AppPolicy::load(&fake(&[
             ("UpdateMode", "Force"),
             ("UpdateChannel", "BETA"),
-            ("UpdateRepoUrl", "https://git.pwrs.dev/powers/sprknotes"),
+            ("UpdateRepoUrl", "https://git.example.invalid/org/sprknotes"),
             ("UpdateProvider", "github"),
             ("UpdateCheckHours", "6"),
         ]));

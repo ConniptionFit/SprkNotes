@@ -25,25 +25,25 @@ pub fn roots() -> sprk_core::models::Roots {
         bundled: std::env::current_exe()
             .ok()
             .and_then(|e| e.parent().map(|p| p.join("models"))),
-        machine: env_dir("ProgramData").map(|p| p.join("SprkNotes").join("models")),
+        machine: sprk_config::program_data_dir().map(|p| p.join("SprkNotes").join("models")),
         user: user_data_dir().map(|p| p.join("SprkNotes").join("models")),
     }
 }
 
 /// Friendly name of the model the next session will use, for the "Loading model" message.
 pub fn active_display_name() -> Option<String> {
-    sprk_core::models::active_display_name(&roots())
+    sprk_core::models::active_display_name_with(&roots(), &crate::policy())
 }
 
 /// The model the next session should use, without loading anything: `id@version` and folder.
 pub fn active_choice() -> Result<(String, PathBuf), String> {
-    sprk_core::models::active_choice(&roots())
+    sprk_core::models::active_choice_with(&roots(), &crate::policy())
 }
 
 /// Load the active transcription model with `threads` decode threads (None: the default).
 /// Slow (hashes and loads the model): never call it on the main thread.
 pub fn load_engine(app_version: &str, threads: Option<u32>) -> Result<LoadedEngine, String> {
-    sprk_core::models::load_engine(&roots(), app_version, threads)
+    sprk_core::models::load_engine_with(&roots(), &crate::policy(), app_version, threads)
 }
 
 /// The voice activity detector for a session.

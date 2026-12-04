@@ -1,6 +1,6 @@
 # Nine bars sound meter (archived)
 
-Nine bars was the default sound meter on the Me and Others buttons from 0.2.0-alpha.10 to 0.2.0-alpha.12. John
+Nine bars was the default sound meter on the Me and Others buttons from 0.2.0-alpha.10 to 0.2.0-alpha.12. The product owner
 picked Line wave as the only style on 2026-11-25 ("The waveform option is much more appealing"), so 0.2.0-alpha.13
 removed Nine bars from the app, along with the **Sound meter** setting and the `WaveformStyle` admin key.
 

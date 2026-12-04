@@ -157,12 +157,12 @@ impl AssistantEngine for LlamaEngine {
                 break;
             }
             produced += 1;
-            let text = utf8.push(&vocab.token_to_piece(token, false, None));
+            let text = utf8.push(&vocab.token_to_piece(token, true, None));
             let shown = stops.push(&text);
             if !shown.is_empty() {
                 on_text(&shown);
             }
-            if stops.is_done() {
+            if stops.is_done() || produced >= req.max_tokens {
                 break;
             }
             batch.clear();

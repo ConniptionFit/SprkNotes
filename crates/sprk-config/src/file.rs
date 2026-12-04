@@ -194,17 +194,17 @@ mod tests {
     #[test]
     fn env_names_expand_and_unknown_ones_stay() {
         let look = |n: &str| match n.to_ascii_lowercase().as_str() {
-            "onedrive" => Some("C:\\Users\\jp\\OneDrive".to_string()),
-            "userprofile" => Some("C:\\Users\\jp".to_string()),
+            "onedrive" => Some("C:\\Users\\example\\OneDrive".to_string()),
+            "userprofile" => Some("C:\\Users\\example".to_string()),
             _ => None,
         };
         assert_eq!(
             expand_env("%OneDrive%\\SprkNotes", look),
-            "C:\\Users\\jp\\OneDrive\\SprkNotes"
+            "C:\\Users\\example\\OneDrive\\SprkNotes"
         );
         assert_eq!(expand_env("%NOPE%\\x", look), "%NOPE%\\x");
         assert_eq!(expand_env("100% sure", look), "100% sure");
-        assert_eq!(expand_env("%%USERPROFILE%", look), "%C:\\Users\\jp");
+        assert_eq!(expand_env("%%USERPROFILE%", look), "%C:\\Users\\example");
         assert_eq!(expand_env("D:\\plain", look), "D:\\plain");
     }
 }

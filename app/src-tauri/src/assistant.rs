@@ -88,7 +88,7 @@ impl Assistant {
                 .map(|e| Box::new(e) as Box<dyn AssistantEngine + Send>)
         });
         let user = crate::models::user_data_dir();
-        let machine = std::env::var_os("ProgramData").map(PathBuf::from);
+        let machine = sprk_config::program_data_dir();
         let roots = pack_roots(user.as_deref(), machine.as_deref());
         let packs: PackSource = Arc::new(move || discover_packs(&roots));
         let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -126,12 +126,28 @@ impl Assistant {
         }
     }
 
+    /// Snapshot the current session lines synchronously before handing off to a background thread.
+    pub fn snapshot(&self) -> sprk_assistant::workspace::Workspace {
+        self.rt.snapshot()
+    }
+
+    /// Cancel any in-flight request and stop the helper process before app exit.
+    pub fn shutdown(&self) {
+        self.rt.cancel();
+        self.rt.unload();
+    }
+
     /// A finished transcript that nothing better named gets a title from the assistant (the
     /// "Suggest a title" feature, run by itself at End). Quiet by design: when the assistant is
     /// off, has no model, or has too little memory or too little to go on, the name stays as it
     /// is. A meeting name or a name the person typed is never replaced. Blocks while the model
     /// works, so call it off the UI thread. Returns the new path when the file was renamed.
-    pub fn name_finished(&self, app: &AppHandle, path: &std::path::Path) -> Option<PathBuf> {
+    pub fn name_finished(
+        &self,
+        app: &AppHandle,
+        path: &std::path::Path,
+        snapshot: sprk_assistant::workspace::Workspace,
+    ) -> Option<PathBuf> {
         use sprk_assistant::features::Feature;
         use sprk_transcript::format::NameSource;
         let policy = crate::policy();
@@ -142,8 +158,6 @@ impl Assistant {
         if sprk_transcript::library::name_source_of(path)? >= NameSource::Assistant {
             return None;
         }
-        // The lines are copied first: a new session may start while the model is still working.
-        let snapshot = self.rt.snapshot();
         let title = self
             .rt
             .run_on(&policy, available_mb(), Some(snapshot), |w, f, e, c, fm| {
@@ -151,8 +165,7 @@ impl Assistant {
             })
             .ok()??;
         let root = crate::transcripts_root(app, &policy).ok()?;
-        sprk_transcript::library::rename_auto(&root, path, &title, NameSource::Assistant)
-            .ok()?
+        sprk_transcript::library::rename_auto(&root, path, &title, NameSource::Assistant).ok()?
     }
 
     /// New session: forget the old one's lines and pins.
@@ -227,12 +240,13 @@ pub fn assistant_status(app: AppHandle, state: State<Assistant>) -> StatusPayloa
     let policy = crate::policy();
     let can_download = policy.model_download != Some(false);
     let (st, eff) = state.rt.status(&policy, usable_mb(&app), can_download);
-    let (s, locked, dl, model) = match &st {
-        Status::Off { locked } => ("off", *locked, false, None),
-        Status::NoModel { can_download } => ("noModel", false, *can_download, None),
-        Status::NotEnoughMemory => ("notEnoughMemory", false, false, None),
-        Status::Ready { id_version, .. } => ("ready", false, false, Some(id_version.clone())),
+    let (s, dl, model) = match &st {
+        Status::Off { .. } => ("off", false, None),
+        Status::NoModel { can_download } => ("noModel", *can_download, None),
+        Status::NotEnoughMemory => ("notEnoughMemory", false, None),
+        Status::Ready { id_version, .. } => ("ready", false, Some(id_version.clone())),
     };
+    let locked = policy.assistant_enabled.is_some();
     let allowed = match policy.assistant_features.as_deref() {
         Some(l) => FeatureSet::parse_list(l),
         None => FeatureSet::all(),
@@ -481,13 +495,26 @@ pub async fn assistant_run(app: AppHandle, request: Request) -> Result<Response,
     .map_err(|_| "failed".to_string())?
 }
 
+fn needs_model(request: &Request) -> bool {
+    !matches!(
+        request,
+        Request::Asked
+            | Request::Catchups
+            | Request::PinNow { .. }
+            | Request::Unpin { .. }
+            | Request::Pins
+            | Request::Parking
+    )
+}
+
 fn run_blocking(app: &AppHandle, state: &Assistant, request: Request) -> Result<Response, String> {
     let policy = crate::policy();
     let rt = &state.rt;
     let mut mb = available_mb();
-    // Not enough free memory between sessions: unload the idle transcription model first. It is
-    // loaded again after the assistant unloads, or at the next Start.
-    if !rt.is_loaded()
+    // Not enough free memory between sessions: unload the idle transcription model first, only
+    // when this request actually needs the assistant model.
+    if needs_model(&request)
+        && !rt.is_loaded()
         && !crate::warm::session_running(app)
         && matches!(rt.status(&policy, mb, false).0, Status::NotEnoughMemory)
         && app.state::<crate::warm::Warm>().release()

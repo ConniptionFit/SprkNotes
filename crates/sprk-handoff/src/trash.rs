@@ -27,14 +27,35 @@ mod imp {
     use std::os::windows::ffi::OsStrExt;
     use std::path::PathBuf;
     use windows::core::PCWSTR;
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
     use windows::Win32::UI::Shell::{
         SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
         FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW,
     };
 
+    struct ComGuard(bool);
+    impl ComGuard {
+        fn init_sta() -> Self {
+            // SAFETY: SHFileOperationW requires STA COM on the calling thread; CoUninitialize
+            // is only called when CoInitializeEx succeeded.
+            Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+        }
+    }
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: matches a successful CoInitializeEx on this thread.
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
     /// `warn`: ask before destroying a file the Recycle Bin can't take. Without it, Windows
     /// deletes such a file for good without a word (retention wants exactly that).
     pub fn to_trash(paths: &[PathBuf], warn: bool) -> std::io::Result<()> {
+        let _com = ComGuard::init_sta();
         for p in paths {
             // pFrom is a list of NUL-terminated paths ending with an extra NUL.
             let mut from: Vec<u16> = p.as_os_str().encode_wide().collect();

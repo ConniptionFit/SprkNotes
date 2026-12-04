@@ -58,6 +58,13 @@ impl Engine for SharedEngine {
         let mut engine = self.0.lock().map_err(|_| AsrError::Load)?;
         engine.transcribe(samples_16k_mono)
     }
+
+    fn bias_toward(&mut self, phrases: &[String]) -> bool {
+        self.0
+            .lock()
+            .map(|mut engine| engine.bias_toward(phrases))
+            .unwrap_or(false)
+    }
 }
 
 /// How an engine is built. `Default` is what every build used before the speed check.
@@ -81,6 +88,11 @@ pub trait Vad: Send {
     fn accept(&mut self, samples_16k_mono: &[f32]) -> Vec<Utterance>;
     /// End of stream: release any speech still buffered.
     fn flush(&mut self) -> Vec<Utterance>;
+    /// Reset internal state in memory for a resumed stream (returns `true` if supported so the
+    /// caller does not need to reload the VAD model from disk).
+    fn reset(&mut self) -> bool {
+        false
+    }
     /// Sample index (in this stream) where speech not yet released began, if any. Lets the
     /// pipeline hold other lines back until this one arrives, so the file stays in time order.
     fn pending_since(&self) -> Option<u64> {

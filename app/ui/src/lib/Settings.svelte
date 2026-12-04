@@ -395,4 +395,10 @@
   .keys.capturing { border-color: var(--accent); color: var(--accent); }
   .keys:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .problem { margin: 0; color: var(--warn); font-size: 0.9rem; }
+  @media (forced-colors: active) {
+    .track { forced-color-adjust: none; background: Canvas; border: 1px solid ButtonText; }
+    .track::after { background: ButtonText; }
+    input:checked + .track { background: Highlight; border-color: Highlight; }
+    input:checked + .track::after { background: HighlightText; }
+  }
 </style>

@@ -1,6 +1,6 @@
 # ADR-016: Instant Start and the desktop speed check
 
-Status: **accepted** (2026-11-26). John asked for both ("Add all 5 proposals").
+Status: **accepted** (2026-11-26). The product owner asked for both ("Add all 5 proposals").
 Related: SPEC 4.6, 16.4, 16.8a; ADR-003 (default model), ADR-015 Decision 2 (phone tuning).
 
 ## Context

@@ -223,13 +223,33 @@
     }
   }
 
+  let raf = 0;
+  let mounted = false;
+
+  function schedule() {
+    if (!mounted || raf) return;
+    if (!liveOn && typists.size === 0 && liveRows.length === 0) return;
+    lastFrame = 0;
+    raf = requestAnimationFrame(tickFrame);
+  }
+
+  function tickFrame(now: number) {
+    raf = 0;
+    frame(now);
+    if ((liveOn && partials.length > 0) || typists.size > 0) {
+      raf = requestAnimationFrame(tickFrame);
+    }
+  }
+
+  $effect(() => {
+    void liveOn;
+    void partials;
+    schedule();
+  });
+
   onMount(() => {
-    let raf = 0;
-    const loop = (t: number) => {
-      frame(t);
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
+    mounted = true;
+    schedule();
     // Whatever changes the height of the transcript keeps the end in view while following.
     const ro = new ResizeObserver(() => {
       if (!fs.follow) {
@@ -246,7 +266,9 @@
     ro.observe(stack);
     ro.observe(box);
     return () => {
-      cancelAnimationFrame(raf);
+      mounted = false;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
       ro.disconnect();
       clearTimeout(flashTimer);
     };

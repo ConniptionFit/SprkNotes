@@ -192,7 +192,12 @@ fn model_status() -> model_download::ModelStatus {
 
 /// Ask the model server whether a newer model exists (network, model index only).
 #[tauri::command]
-async fn model_check_update() -> Result<model_download::UpdateInfo, String> {
+async fn model_check_update(
+    state: State<'_, AppState>,
+) -> Result<model_download::UpdateInfo, String> {
+    if state.busy() {
+        return Err("End the current session before checking for model updates.".into());
+    }
     let p = policy();
     tauri::async_runtime::spawn_blocking(move || model_download::check_now(&p))
         .await
@@ -240,7 +245,13 @@ fn assistant_model_status() -> model_download::AssistantModelStatus {
 
 /// Ask whether a newer Ask Sprk model exists for `tier` (network, model index only).
 #[tauri::command]
-async fn assistant_model_check(tier: String) -> Result<model_download::UpdateInfo, String> {
+async fn assistant_model_check(
+    state: State<'_, AppState>,
+    tier: String,
+) -> Result<model_download::UpdateInfo, String> {
+    if state.busy() {
+        return Err("End the current session before checking for model updates.".into());
+    }
     let p = policy();
     tauri::async_runtime::spawn_blocking(move || model_download::assistant_check_now(&p, &tier))
         .await
@@ -269,7 +280,10 @@ fn update_status() -> updater::UpdateStatus {
 
 /// Ask the release source whether a newer build exists on the chosen channel.
 #[tauri::command]
-async fn update_check() -> Result<updater::UpdateInfo, String> {
+async fn update_check(state: State<'_, AppState>) -> Result<updater::UpdateInfo, String> {
+    if state.busy() {
+        return Err("End the transcript first, then check for updates.".into());
+    }
     let p = policy();
     tauri::async_runtime::spawn_blocking(move || updater::check_now(&p))
         .await
@@ -288,7 +302,10 @@ fn update_set(
 
 /// "Update now": download and verify, then install when the app closes. Never mid-session.
 #[tauri::command]
-async fn update_install() -> Result<Option<String>, String> {
+async fn update_install(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    if state.busy() {
+        return Err("End the transcript first, then update.".into());
+    }
     let p = policy();
     let v = tauri::async_runtime::spawn_blocking(move || updater::fetch_update(&p))
         .await
@@ -354,6 +371,7 @@ async fn update_now(app: AppHandle, state: State<'_, AppState>) -> Result<Option
     // Leave a moment for the window to show "Installing", then close for the installer.
     let a = app.clone();
     std::thread::spawn(move || {
+        a.state::<assistant::Assistant>().shutdown();
         std::thread::sleep(std::time::Duration::from_millis(600));
         a.exit(0);
     });
@@ -372,7 +390,7 @@ async fn start_session(app: AppHandle, name: String) -> Result<(), String> {
     let a = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || start_session_blocking(a, name, None))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "Could not start the session.".to_string())
         .and_then(|r| r);
     emit_phase(&app, "idle", None);
     r
@@ -388,7 +406,7 @@ async fn continue_session(app: AppHandle, path: String) -> Result<(), String> {
         start_session_blocking(a, String::new(), Some(file))
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|_| "Could not continue the session.".to_string())
     .and_then(|r| r);
     emit_phase(&app, "idle", None);
     r
@@ -488,9 +506,14 @@ pub(crate) fn end_session_blocking(state: &AppState) -> Result<(), String> {
 pub(crate) fn end_and_name(app: &AppHandle) -> Result<(), String> {
     let path = app.state::<AppState>().end_with_path()?;
     if let Some(path) = path {
+        // Snapshot synchronously before returning so a quickly started next session cannot clear
+        // the lines before the naming thread reads them.
+        let snapshot = app.state::<assistant::Assistant>().snapshot();
         let app = app.clone();
         std::thread::spawn(move || {
-            let _ = app.state::<assistant::Assistant>().name_finished(&app, &path);
+            let _ = app
+                .state::<assistant::Assistant>()
+                .name_finished(&app, &path, snapshot);
         });
     }
     Ok(())
@@ -503,7 +526,7 @@ async fn end_session(app: AppHandle) -> Result<(), String> {
     let a = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || end_and_name(&a))
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|_| "Could not end the session.".to_string())
         .and_then(|r| r);
     emit_phase(&app, "idle", None);
     r
@@ -577,7 +600,20 @@ fn prefer_x11() {
     }
 }
 
+#[cfg(windows)]
+fn disable_crash_dumps() {
+    use windows::Win32::System::ErrorReporting::{
+        WerSetFlags, WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH, WER_FAULT_REPORTING_NO_UI,
+    };
+    // SAFETY: process-wide WER opt-out so crash dumps holding in-memory PHI are never collected.
+    unsafe {
+        let _ = WerSetFlags(WER_FAULT_REPORTING_NO_UI | WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    disable_crash_dumps();
     #[cfg(target_os = "linux")]
     prefer_x11();
     // Used by scripts/release.ps1 to check every artifact reports the same version.
@@ -616,6 +652,7 @@ fn main() -> anyhow::Result<()> {
             updater::launch_check(app.handle().clone(), policy());
             app.state::<assistant::Assistant>()
                 .start_idle_timer(app.handle().clone());
+            warm::start_idle_timer(app.handle().clone());
             mic_watch::start(app.handle().clone());
             retention::start(app.handle().clone());
             // Instant Start: check the speed if needed, then load the model in the background.
@@ -691,9 +728,10 @@ fn main() -> anyhow::Result<()> {
             library::folder_rename
         ])
         .build(tauri::generate_context!())?
-        .run(|_app, event| {
-            // Exit is final: hand a verified installer to msiexec so the next launch is the new build.
+        .run(|app, event| {
+            // Exit is final: stop any assistant helper, then hand a verified installer to msiexec.
             if let tauri::RunEvent::Exit = event {
+                app.state::<assistant::Assistant>().shutdown();
                 updater::on_exit(&policy());
             }
         });

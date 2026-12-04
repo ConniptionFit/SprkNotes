@@ -347,9 +347,7 @@ fn download(
     let part = dir.join("pending.part");
     f.get_to_file(&u.url, &part, sprk_update::MAX_PACKAGE_BYTES, progress)
         .map_err(|_| "The update download did not finish.".to_string())?;
-    let bytes =
-        std::fs::read(&part).map_err(|_| "The update could not be read back.".to_string())?;
-    if let Err(e) = sprk_update::verify_download(u, &bytes) {
+    if let Err(e) = sprk_update::verify_download_file(u, &part) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("{e}."));
     }
@@ -383,6 +381,12 @@ pub fn fetch_update_with(
     r
 }
 
+#[cfg(windows)]
+fn system32_exe(name: &str) -> std::path::PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    std::path::PathBuf::from(root).join("System32").join(name)
+}
+
 /// Run the pending installer silently. Per-user MSI needs no elevation; a per-machine install
 /// is updated by the SYSTEM task instead and never reaches here. A failed install leaves the
 /// current version untouched (Windows Installer rolls back).
@@ -394,7 +398,7 @@ pub fn install_pending(quiet_ui: bool, wait: bool) -> bool {
     };
     let ui = if quiet_ui { "/qn" } else { "/passive" };
     let log = msi.with_file_name("install.log");
-    let mut cmd = std::process::Command::new("msiexec.exe");
+    let mut cmd = std::process::Command::new(system32_exe("msiexec.exe"));
     cmd.arg("/i")
         .arg(&msi)
         .args([ui, "/norestart", "/l*v"])
@@ -465,7 +469,7 @@ pub fn install_and_relaunch() -> bool {
         )
     });
     let started = match line {
-        Some(line) => std::process::Command::new("cmd.exe")
+        Some(line) => std::process::Command::new(system32_exe("cmd.exe"))
             .args(["/d", "/s", "/c"])
             .raw_arg(line)
             .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
@@ -496,6 +500,10 @@ pub fn launch_check(app: AppHandle, p: AppPolicy) {
         return;
     }
     std::thread::spawn(move || {
+        use tauri::Manager;
+        if app.state::<crate::AppState>().busy() {
+            return;
+        }
         let fetch = matches!(e.mode.as_str(), "auto" | "force") && !machine_install();
         if fetch {
             if let Ok(Some(v)) = fetch_update(&p) {
@@ -518,12 +526,14 @@ pub fn launch_check(app: AppHandle, p: AppPolicy) {
 
 // ---------- headless mode for the SYSTEM scheduled task ----------
 
-/// Is any SprkNotes window running? A per-machine update waits until nobody is using the app.
+/// Is any other SprkNotes process running? A per-machine update waits until nobody is using the
+/// app, excluding the current `--update` helper process itself.
 #[cfg(windows)]
 fn app_running() -> bool {
     use std::os::windows::process::CommandExt;
-    std::process::Command::new("tasklist.exe")
-        .args(["/FI", "IMAGENAME eq SprkNotes.exe", "/NH"])
+    let self_pid = format!("PID ne {}", std::process::id());
+    std::process::Command::new(system32_exe("tasklist.exe"))
+        .args(["/FI", "IMAGENAME eq SprkNotes.exe", "/FI", &self_pid, "/NH"])
         .creation_flags(0x0800_0000)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).contains("SprkNotes.exe"))

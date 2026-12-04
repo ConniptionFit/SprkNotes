@@ -14,16 +14,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, PeekMessageW, PostThreadMessageW, MSG, PM_NOREMOVE, WM_HOTKEY, WM_QUIT,
 };
 
-const ID: i32 = 1;
-
 /// The registered shortcut: the thread that holds it, by id, so it can be told to stop.
 #[derive(Default)]
 pub struct WinHotkey {
     thread: Option<(u32, JoinHandle<()>)>,
+    current: Option<Combo>,
+    next_id: i32,
 }
 
 impl WinHotkey {
     fn stop(&mut self) {
+        self.current = None;
         if let Some((tid, handle)) = self.thread.take() {
             // SAFETY: posting a message to a thread id has no memory effects; a thread that has
             // already ended makes the call fail, which is fine.
@@ -47,10 +48,18 @@ impl GlobalHotkey for WinHotkey {
         combo: Option<&Combo>,
         on_press: Box<dyn Fn() + Send + 'static>,
     ) -> Result<(), HotkeyError> {
-        self.stop();
         let Some(c) = combo else {
+            self.stop();
             return Ok(());
         };
+        // Re-registering the exact same combo must release the old handle first; a different
+        // combo is registered first so a Taken error keeps the previous working hotkey alive.
+        let same = self.current.as_ref() == Some(c);
+        if same {
+            self.stop();
+        }
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        let id = self.next_id;
         let (mods, vk) = (c.mods(), c.vk());
         let (tx, rx) = mpsc::channel::<(u32, Result<(), HotkeyError>)>();
         let handle = std::thread::Builder::new()
@@ -63,7 +72,7 @@ impl GlobalHotkey for WinHotkey {
                     let mut msg = MSG::default();
                     // Create the queue before anyone can post WM_QUIT to it.
                     let _ = PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_NOREMOVE);
-                    let r = RegisterHotKey(HWND::default(), ID, HOT_KEY_MODIFIERS(mods), vk);
+                    let r = RegisterHotKey(HWND::default(), id, HOT_KEY_MODIFIERS(mods), vk);
                     let r = r.map_err(|e| {
                         if e.code() == ERROR_HOTKEY_ALREADY_REGISTERED.to_hresult() {
                             HotkeyError::Taken
@@ -76,18 +85,23 @@ impl GlobalHotkey for WinHotkey {
                     if !ok {
                         return;
                     }
-                    while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
-                        if msg.message == WM_HOTKEY && msg.wParam.0 == ID as usize {
+                    // GetMessageW returns > 0 for a message, 0 for WM_QUIT, and -1 on error.
+                    while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+                        if msg.message == WM_HOTKEY && msg.wParam.0 == id as usize {
                             on_press();
                         }
                     }
-                    let _ = UnregisterHotKey(HWND::default(), ID);
+                    let _ = UnregisterHotKey(HWND::default(), id);
                 }
             })
             .map_err(|_| HotkeyError::Failed)?;
         match rx.recv() {
             Ok((tid, Ok(()))) => {
+                if !same {
+                    self.stop();
+                }
                 self.thread = Some((tid, handle));
+                self.current = Some(c.clone());
                 Ok(())
             }
             Ok((_, Err(e))) => {

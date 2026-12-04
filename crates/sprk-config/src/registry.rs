@@ -5,7 +5,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-    KEY_READ, REG_DWORD, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE,
+    KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_MULTI_SZ, REG_SZ, REG_VALUE_TYPE,
 };
 
 pub struct RegistryPolicy {
@@ -124,7 +124,7 @@ impl RegistryPolicy {
         if kind == REG_DWORD && bytes.len() >= 4 {
             return Some(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_string());
         }
-        if kind == REG_SZ {
+        if kind == REG_SZ || kind == REG_EXPAND_SZ {
             let w = utf16(&bytes);
             let end = w.iter().position(|&c| c == 0).unwrap_or(w.len());
             return Some(String::from_utf16_lossy(&w[..end]));

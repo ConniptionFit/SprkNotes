@@ -284,7 +284,22 @@ pub fn install(
         };
         let id = format!("{}@{}", entry.id, entry.version);
         let name = id.clone();
+        let mut last_emit = std::time::Instant::now()
+            .checked_sub(std::time::Duration::from_secs(1))
+            .unwrap_or_else(std::time::Instant::now);
+        let mut last_pct: Option<u64> = None;
         let mut progress = |done: u64, total: Option<u64>| {
+            let pct = total
+                .filter(|t| *t > 0)
+                .map(|t| done.min(t).saturating_mul(100) / t);
+            let due = pct != last_pct
+                || last_emit.elapsed() >= std::time::Duration::from_millis(150)
+                || total.is_some_and(|t| done >= t);
+            if !due {
+                return;
+            }
+            last_pct = pct;
+            last_emit = std::time::Instant::now();
             emit(Progress {
                 done,
                 total,

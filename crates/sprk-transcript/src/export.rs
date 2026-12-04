@@ -60,19 +60,20 @@ impl Exporter for Txt {
             s.push_str(&format!("{k}: {v}\n"));
         }
         s.push('\n');
-        // Statements and events interleaved by time (events win ties so a pause reads first).
+        // Statements and events interleaved by time (statements win ties so a mark or pause
+        // stamped at the same second follows the line that preceded it).
         let mut rows: Vec<(u64, u8, String)> = Vec::new();
         for g in &t.segments {
             rows.push((
                 g.start_ms,
-                1,
+                0,
                 format!("[{}] {}: {}", timestamp(g.start_ms), g.speaker, g.text),
             ));
         }
         for e in &t.events {
             rows.push((
                 e.t_ms,
-                0,
+                1,
                 format!("[{}] -- {} --", timestamp(e.t_ms), e.text),
             ));
         }
@@ -147,13 +148,39 @@ impl Exporter for Docx {
             }
         }
         doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text("Transcript").bold()));
+        enum Row<'a> {
+            Seg(&'a crate::parse::Segment),
+            Evt(&'a crate::parse::Event),
+        }
+        let mut timeline: Vec<(u64, u8, Row<'_>)> =
+            Vec::with_capacity(t.segments.len() + t.events.len());
         for g in &t.segments {
-            doc = doc.add_paragraph(
-                Paragraph::new()
-                    .add_run(Run::new().add_text(format!("[{}] ", timestamp(g.start_ms))))
-                    .add_run(Run::new().add_text(format!("{}: ", g.speaker)).bold())
-                    .add_run(Run::new().add_text(&g.text)),
-            );
+            timeline.push((g.start_ms, 0, Row::Seg(g)));
+        }
+        for e in &t.events {
+            timeline.push((e.t_ms, 1, Row::Evt(e)));
+        }
+        timeline.sort_by_key(|r| (r.0, r.1));
+        for (_, _, item) in timeline {
+            match item {
+                Row::Seg(g) => {
+                    doc = doc.add_paragraph(
+                        Paragraph::new()
+                            .add_run(Run::new().add_text(format!("[{}] ", timestamp(g.start_ms))))
+                            .add_run(Run::new().add_text(format!("{}: ", g.speaker)).bold())
+                            .add_run(Run::new().add_text(&g.text)),
+                    );
+                }
+                Row::Evt(e) => {
+                    doc = doc.add_paragraph(
+                        Paragraph::new().add_run(
+                            Run::new()
+                                .add_text(format!("[{}] -- {} --", timestamp(e.t_ms), e.text))
+                                .italic(),
+                        ),
+                    );
+                }
+            }
         }
         let mut buf = std::io::Cursor::new(Vec::new());
         doc.build()
@@ -202,6 +229,33 @@ mod tests {
         let mut z = zip_names(&b);
         z.sort();
         assert!(z.iter().any(|n| n == "word/document.xml"));
+    }
+
+    #[test]
+    fn docx_includes_events_marks_and_notes_in_order() {
+        let md = "---\nformat: sprknotes-transcript/1\ntitle: \"Sync\"\ndate: 2026-11-19\nstart: \"09:00\"\nstatus: complete\nspeakers: [\"Me\", \"Others\"]\n---\n# Sync\n\n## Transcript\n\n- `00:00:04` **Me:** hello\n\n> `00:00:04` Mark\n\n> `00:00:10` Note: follow up with legal\n\n> `00:00:15` Transcription paused\n\n- `00:00:20` **Others:** hi\n";
+        let parsed = Parsed::parse(md, None);
+        let b = Docx.export(&parsed).unwrap();
+        let doc = docx_rs::read_docx(&b).unwrap();
+        let texts: Vec<String> = doc
+            .document
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                docx_rs::DocumentChild::Paragraph(p) => Some(p.raw_text()),
+                _ => None,
+            })
+            .collect();
+        let pos = |needle: &str| {
+            texts
+                .iter()
+                .position(|t| t.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle:?} in {texts:?}"))
+        };
+        assert!(pos("Me: hello") < pos("-- Mark --"));
+        assert!(pos("-- Mark --") < pos("-- Note: follow up with legal --"));
+        assert!(pos("-- Note: follow up with legal --") < pos("-- Transcription paused --"));
+        assert!(pos("-- Transcription paused --") < pos("Others: hi"));
     }
 
     fn zip_names(b: &[u8]) -> Vec<String> {

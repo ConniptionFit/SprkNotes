@@ -9,8 +9,19 @@ use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
+
+struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: Matches a successful `CoInitializeEx` on this thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
 
 /// Which default to ask Windows for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -22,10 +33,11 @@ pub enum Role {
 /// Friendly name (the same text cpal reports) of the default endpoint for `capture` (true:
 /// microphones, false: speakers) in `role`. None when there is none or Windows refuses.
 pub fn default_name(capture: bool, role: Role) -> Option<String> {
-    // SAFETY: COM is initialized for this thread (an already-initialized apartment returns an
-    // error we ignore). Every interface is an owned `windows` wrapper released on drop.
+    // SAFETY: COM is initialized for this thread and balanced by `ComGuard` on drop when
+    // `CoInitializeEx` succeeds (skipped on `RPC_E_CHANGED_MODE`). Every interface is an owned
+    // `windows` wrapper released on drop before `ComGuard`.
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
         let en: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
         let flow = if capture { eCapture } else { eRender };

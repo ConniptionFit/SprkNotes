@@ -7,6 +7,8 @@
   import IconButton from "./IconButton.svelte";
   import CaptionWords from "./CaptionWords.svelte";
   import { askText, skipLabel, withSkipped, NO_ASK, type MicAsk } from "./micAsk";
+  import { Partials } from "./live";
+  import { Elapsed, clockText } from "./clock";
 
   // Plenty of history for a tall drawer; whatever does not fit is clipped at the top.
   const MAX_LINES = 12;
@@ -14,11 +16,8 @@
   let api: Backend | undefined;
   let status = $state<Status>("ready");
   let phase = $state<Phase>({ phase: "idle" });
-  let seconds = $state(0);
-  // Real elapsed time while transcribing. Counting timer ticks drifts: a hidden or throttled
-  // webview fires them late, and the clock ran at half speed.
-  let elapsedMs = 0;
-  let lastTick = Date.now();
+  const elapsed = new Elapsed();
+  let clock = $state("00:00");
   let expanded = $state(false);
   let frame: HTMLDivElement;
   let collapseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -31,9 +30,10 @@
   const drawerH = $derived(drag?.h ?? prefs.captionH);
   const textStep = $derived(prefs.captionText);
 
-  // Captions: the last few committed lines plus the line still being spoken.
+  // Captions: the last few committed lines plus one live partial per active speaker.
   let finals = $state<{ id: number; speaker: string; text: string; utt?: number }[]>([]);
-  let partial = $state<Caption | null>(null);
+  const speaking = new Partials();
+  let partials = $state<Caption[]>([]);
 
   // "Catch me up" (Ask Sprk): only when it is on and ready. The answer stays here until dismissed.
   let assistant = $state<AssistantStatus | null>(null);
@@ -84,14 +84,7 @@
 
   const wanted = (speaker: string) => prefs.captionsWho === "both" || speaker !== "Me";
   const shown = $derived(finals.filter((l) => wanted(l.speaker)).slice(-MAX_LINES));
-  const livePartial = $derived(partial && wanted(partial.speaker) ? partial : null);
-
-  const clock = $derived.by(() => {
-    const h = Math.floor(seconds / 3600);
-    const mm = String(Math.floor(seconds / 60) % 60).padStart(2, "0");
-    const ss = String(seconds % 60).padStart(2, "0");
-    return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-  });
+  const livePartials = $derived(partials.filter((c) => wanted(c.speaker)));
 
   function loadingText(p: Phase): string {
     return p.model ? `Loading model: ${p.model}` : "Loading model";
@@ -104,32 +97,47 @@
       offs.push(await b.onPhase((p) => (phase = p)));
       offs.push(
         await b.onStatus((s) => {
+          const now = Date.now();
           if (s === "transcribing" && status === "ready") {
-            seconds = 0; // a new session
-            elapsedMs = 0;
-            lastTick = Date.now();
+            elapsed.reset();
             finals = [];
           }
+          if (s === "transcribing") elapsed.run(now);
+          else if (s === "paused") elapsed.hold(now);
+          else {
+            elapsed.reset();
+            speaking.clear();
+            partials = [];
+          }
+          clock = clockText(elapsed.at(now));
           status = s;
-          if (s === "ready") partial = null;
+        }),
+      );
+      offs.push(
+        await b.onDropped((d) => {
+          const idx = finals.findLastIndex((l) => l.speaker === d.speaker && l.text === d.text);
+          if (idx >= 0) finals = [...finals.slice(0, idx), ...finals.slice(idx + 1)];
         }),
       );
       // Finished lines arrive as final captions (the committed wording, shown right away).
       offs.push(
         await b.onCaption((c) => {
+          if (!wanted(c.speaker)) return;
           // Sentences that locked while speech went on (ADR-008) join the lines; the final caption
           // for the same utterance replaces them.
           if (c.final) {
             finals = finals.filter((l) => !(l.utt !== undefined && l.utt === c.utt && l.speaker === c.speaker));
             finals = [...finals.slice(-(MAX_LINES * 3)), { id: nextId++, speaker: c.speaker, text: c.text, utt: c.utt }];
-            if (partial?.speaker === c.speaker) partial = null;
+            speaking.caption(c);
+            partials = [...speaking.list];
             shownCount[c.speaker] = 0;
             return;
           }
           if (c.sealed?.length) {
             finals = [...finals, ...c.sealed.map((text) => ({ id: nextId++, speaker: c.speaker, text, utt: c.utt }))].slice(-(MAX_LINES * 3));
           }
-          partial = c;
+          speaking.caption(c);
+          partials = [...speaking.list];
           // Remember how much was already shown, after this render has used the old count.
           queueMicrotask(() => (shownCount[c.speaker] = wordsOf(c).length));
         }),
@@ -143,12 +151,7 @@
 
     // Elapsed time counts only while transcribing.
     const tick = setInterval(() => {
-      const now = Date.now();
-      if (status === "transcribing") {
-        elapsedMs += Math.max(0, now - lastTick);
-        seconds = Math.floor(elapsedMs / 1000);
-      }
-      lastTick = now;
+      if (status === "transcribing") clock = clockText(elapsed.at(Date.now()));
     }, 1000);
 
     // The window is sized to its content, so the orb stays put and the window grows around it.
@@ -341,8 +344,10 @@
         {#each shown as l (l.id)}
           <p class="cl old">{#if prefs.captionsWho === "both"}<b class="chip" class:me={l.speaker === "Me"}>{l.speaker}</b>{/if}{l.text}</p>
         {/each}
-        {#if livePartial}
-          <p class="cl live">{#if prefs.captionsWho === "both"}<b class="chip" class:me={livePartial.speaker === "Me"}>{livePartial.speaker}</b>{/if}<CaptionWords words={wordsOf(livePartial)} stable={livePartial.stable} delay={(i) => delay(livePartial!, i)} /><i class="caret"></i></p>
+        {#if livePartials.length > 0}
+          {#each livePartials as lp (lp.speaker)}
+            <p class="cl live">{#if prefs.captionsWho === "both"}<b class="chip" class:me={lp.speaker === "Me"}>{lp.speaker}</b>{/if}<CaptionWords words={wordsOf(lp)} stable={lp.stable} delay={(i) => delay(lp, i)} /><i class="caret"></i></p>
+          {/each}
         {:else if shown.length === 0}
           <p class="cl hint">Captions appear here as people speak.</p>
         {/if}

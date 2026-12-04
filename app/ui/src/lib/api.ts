@@ -239,7 +239,7 @@ const mockSave: SaveLocation = {
 // "?words=managed" previews words an administrator added, and a finished session's note.
 const mockWords: CustomWords = { user: [], admin: [], last: null };
 if (typeof location !== "undefined" && new URLSearchParams(location.search).get("words") === "managed") {
-  Object.assign(mockWords, { user: ["metoprolol"], admin: ["Lifespark", "Lisinopril"], last: { words: 3, hints: false } });
+  Object.assign(mockWords, { user: ["metoprolol"], admin: ["Northstar", "Lisinopril"], last: { words: 3, hints: false } });
 }
 if (typeof location !== "undefined" && new URLSearchParams(location.search).get("save") === "managed") {
   Object.assign(mockSave, { path: "C:\\Users\\you\\OneDrive - Contoso\\Transcripts", source: "policy", locked: true });
