@@ -603,11 +603,14 @@ fn prefer_x11() {
 #[cfg(windows)]
 fn disable_crash_dumps() {
     use windows::Win32::System::ErrorReporting::{
-        WerSetFlags, WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH, WER_FAULT_REPORTING_NO_UI,
+        WerSetFlags, WER_FAULT_REPORTING, WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH,
+        WER_FAULT_REPORTING_NO_UI,
     };
     // SAFETY: process-wide WER opt-out so crash dumps holding in-memory PHI are never collected.
     unsafe {
-        let _ = WerSetFlags(WER_FAULT_REPORTING_NO_UI | WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH);
+        let _ = WerSetFlags(WER_FAULT_REPORTING(
+            WER_FAULT_REPORTING_NO_UI | WER_FAULT_REPORTING_DISABLE_SNAPSHOT_CRASH,
+        ));
     }
 }
 
