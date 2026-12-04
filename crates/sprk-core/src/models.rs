@@ -42,10 +42,25 @@ pub(crate) fn stores(r: &Roots) -> (Option<ModelStore>, Option<ModelStore>, Opti
     (bundled, machine, user)
 }
 
+/// Build the model resolver policy from admin `AppPolicy` (SPEC 16.4).
+fn resolver_policy(p: &sprk_config::AppPolicy) -> sprk_models::resolver::Policy {
+    sprk_models::resolver::Policy {
+        pinned: p.pinned_model.clone(),
+        allow_user_models: p.allow_user_models.unwrap_or(false),
+        policy_present: !p.is_empty(),
+        allowed_hashes: p.allowed_model_hashes.clone(),
+    }
+}
+
 /// Friendly name of the model the next session will use (no loading, no hashing), for the
 /// "Loading model" message. None when nothing is installed.
 pub fn active_display_name(roots: &Roots) -> Option<String> {
-    let (_, dir) = active_choice(roots).ok()?;
+    active_display_name_with(roots, &sprk_config::AppPolicy::default())
+}
+
+/// Friendly name of the model the next session will use, honoring admin policy.
+pub fn active_display_name_with(roots: &Roots, policy: &sprk_config::AppPolicy) -> Option<String> {
+    let (_, dir) = active_choice_with(roots, policy).ok()?;
     let text = std::fs::read_to_string(dir.join("model.json")).ok()?;
     Some(sprk_models::Manifest::from_json(&text).ok()?.display_name)
 }
@@ -53,20 +68,37 @@ pub fn active_display_name(roots: &Roots) -> Option<String> {
 /// The model the next session should use, without loading or hashing anything: its
 /// `id@version` and folder. A load can still fall back to another model (16.4).
 pub fn active_choice(roots: &Roots) -> Result<(String, PathBuf), String> {
-    use sprk_models::resolver::{resolve, Policy, Stores};
+    active_choice_with(roots, &sprk_config::AppPolicy::default())
+}
+
+/// Like [`active_choice`], honoring admin policy (`PinnedModel`, `AllowUserModels`, `AllowedModelHashes`).
+pub fn active_choice_with(
+    roots: &Roots,
+    policy: &sprk_config::AppPolicy,
+) -> Result<(String, PathBuf), String> {
+    use sprk_models::resolver::{resolve, Stores};
     let (b, m, u) = stores(roots);
     let st = Stores {
         bundled: b.as_ref(),
         machine: m.as_ref(),
         user: u.as_ref(),
     };
-    let r = resolve(&Policy::default(), &st, &|_| Ok(())).map_err(|e| e.to_string())?;
+    let r = resolve(&resolver_policy(policy), &st, &|_| Ok(())).map_err(|e| e.to_string())?;
     Ok((r.chosen.id_version, r.chosen.dir))
 }
 
 /// The model and the voice activity pack for a session, loaded now.
 pub fn load_active(roots: &Roots, app_version: &str) -> Result<Loaded, String> {
-    let LoadedEngine { label, engine } = load_engine(roots, app_version, None)?;
+    load_active_with(roots, &sprk_config::AppPolicy::default(), app_version)
+}
+
+/// Like [`load_active`], enforcing admin policy and load-time trust/signature checks.
+pub fn load_active_with(
+    roots: &Roots,
+    policy: &sprk_config::AppPolicy,
+    app_version: &str,
+) -> Result<Loaded, String> {
+    let LoadedEngine { label, engine } = load_engine_with(roots, policy, app_version, None)?;
     let make_vad = load_vad(roots)?;
     Ok(Loaded {
         label,
@@ -83,7 +115,23 @@ pub fn load_engine(
     app_version: &str,
     threads: Option<u32>,
 ) -> Result<LoadedEngine, String> {
-    use sprk_models::resolver::{resolve, Policy, Stores};
+    load_engine_with(
+        roots,
+        &sprk_config::AppPolicy::default(),
+        app_version,
+        threads,
+    )
+}
+
+/// Like [`load_engine`], enforcing admin policy and load-time `Trust::check_installed` (SPEC 16.10).
+#[cfg(any(feature = "engine", feature = "engine-shared"))]
+pub fn load_engine_with(
+    roots: &Roots,
+    policy: &sprk_config::AppPolicy,
+    app_version: &str,
+    threads: Option<u32>,
+) -> Result<LoadedEngine, String> {
+    use sprk_models::resolver::{resolve, Stores};
     use sprk_models::Manifest;
     use std::cell::RefCell;
     let (b, m, u) = stores(roots);
@@ -92,12 +140,14 @@ pub fn load_engine(
         machine: m.as_ref(),
         user: u.as_ref(),
     };
+    let trust = crate::download::trust(policy, app_version);
     let mut reg = sprk_asr::Registry::default();
     sprk_asr::sherpa::register(&mut reg);
     let options = sprk_asr::EngineOptions { threads };
     let slot: RefCell<Option<Box<dyn Engine>>> = RefCell::new(None);
-    // Full load as part of validation, so a model that fails to load is skipped for the next.
+    // Trust gate + full load as part of validation, so an untrusted or broken model is skipped.
     let validate = |i: &sprk_models::store::Installed| -> Result<(), String> {
+        trust.check_installed(i)?;
         let text = std::fs::read_to_string(i.dir.join("model.json"))
             .map_err(|_| "model.json unreadable".to_string())?;
         let man = Manifest::from_json(&text).map_err(|e| e.to_string())?;
@@ -107,7 +157,7 @@ pub fn load_engine(
         *slot.borrow_mut() = Some(eng);
         Ok(())
     };
-    let r = resolve(&Policy::default(), &st, &validate).map_err(|e| e.to_string())?;
+    let r = resolve(&resolver_policy(policy), &st, &validate).map_err(|e| e.to_string())?;
     let engine = slot.into_inner().ok_or("no engine loaded")?;
     Ok(LoadedEngine {
         label: r.chosen.id_version,
@@ -167,6 +217,21 @@ impl sprk_asr::Vad for NoVad {
 #[cfg(not(any(feature = "engine", feature = "engine-shared")))]
 pub fn load_engine(
     roots: &Roots,
+    app_version: &str,
+    threads: Option<u32>,
+) -> Result<LoadedEngine, String> {
+    load_engine_with(
+        roots,
+        &sprk_config::AppPolicy::default(),
+        app_version,
+        threads,
+    )
+}
+
+#[cfg(not(any(feature = "engine", feature = "engine-shared")))]
+pub fn load_engine_with(
+    roots: &Roots,
+    _policy: &sprk_config::AppPolicy,
     _app_version: &str,
     _threads: Option<u32>,
 ) -> Result<LoadedEngine, String> {

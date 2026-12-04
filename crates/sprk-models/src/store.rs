@@ -56,6 +56,29 @@ pub fn id_version(id: &str, version: &str) -> String {
     format!("{id}@{version}")
 }
 
+/// Compare dot-separated version strings numerically per segment (`2026.10.0` > `2026.2.0`),
+/// falling back to lexicographical order for non-numeric segments.
+pub fn cmp_version(a: &str, b: &str) -> std::cmp::Ordering {
+    let mut as_ = a.split('.');
+    let mut bs = b.split('.');
+    loop {
+        match (as_.next(), bs.next()) {
+            (Some(x), Some(y)) => {
+                let ord = match (x.parse::<u64>(), y.parse::<u64>()) {
+                    (Ok(nx), Ok(ny)) => nx.cmp(&ny),
+                    _ => x.cmp(y),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (None, None) => return a.cmp(b),
+        }
+    }
+}
+
 impl ModelStore {
     pub fn new(root: PathBuf, kind: StoreKind) -> Self {
         Self {
@@ -90,8 +113,8 @@ impl ModelStore {
         self.root.join(id_version)
     }
 
-    /// Installed models, sorted by id then version. Folders without a readable
-    /// `model.json` are ignored (including `.staging` and `incoming`).
+    /// Installed models of this store's `pack_kind`, sorted by id then numeric version. Folders
+    /// without a readable `model.json` are ignored (including `.staging` and `incoming`).
     pub fn list(&self) -> Vec<Installed> {
         let mut out = Vec::new();
         let Ok(rd) = std::fs::read_dir(&self.root) else {
@@ -111,7 +134,7 @@ impl ModelStore {
             let Ok(m) = Manifest::from_json(&text) else {
                 continue;
             };
-            if m.id == id && m.version == version {
+            if m.kind == self.pack_kind && m.id == id && m.version == version {
                 out.push(Installed {
                     id_version: name.clone(),
                     id: m.id,
@@ -121,7 +144,10 @@ impl ModelStore {
                 });
             }
         }
-        out.sort_by(|a, b| (&a.id, &a.version).cmp(&(&b.id, &b.version)));
+        out.sort_by(|a, b| {
+            a.id.cmp(&b.id)
+                .then_with(|| cmp_version(&a.version, &b.version))
+        });
         out
     }
 
@@ -209,7 +235,7 @@ impl ModelStore {
         ids.dedup();
         for id in ids {
             let mut versions: Vec<&Installed> = all.iter().filter(|i| &i.id == id).collect();
-            versions.sort_by(|a, b| b.version.cmp(&a.version)); // newest first
+            versions.sort_by(|a, b| cmp_version(&b.version, &a.version)); // newest first
             for old in versions.into_iter().skip(keep.max(1)) {
                 if !protected(&old.id_version) && std::fs::remove_dir_all(&old.dir).is_ok() {
                     removed.push(old.id_version.clone());
@@ -217,5 +243,17 @@ impl ModelStore {
             }
         }
         removed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmp_version_orders_numerically() {
+        assert!(cmp_version("2026.10.0", "2026.2.0").is_gt());
+        assert!(cmp_version("2026.2.0", "2026.10.0").is_lt());
+        assert!(cmp_version("1.0.0", "1.0.0").is_eq());
     }
 }

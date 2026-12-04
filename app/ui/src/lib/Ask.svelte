@@ -126,7 +126,7 @@
     </div>
   {/if}
 
-  <div class="thread" bind:this={scroller} aria-live="polite">
+  <div class="thread" bind:this={scroller}>
     {#if entries.length === 0}
       <p class="muted hello">Ask about this call. Pick a question below, or type your own.</p>
     {/if}

@@ -57,7 +57,7 @@ pub fn parse_citations(text: &str) -> Vec<u64> {
     out
 }
 
-/// Removes citation marks like `[L12]` or `[L12, L15]` from visible text.
+/// Removes citation marks like `[L12]`, `[L12, L15]`, or bare `L12` from visible text.
 pub fn strip_citations(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -84,7 +84,30 @@ pub fn strip_citations(text: &str) -> String {
         }
     }
     out.push_str(rest);
-    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Also remove bare `L12` citations (matching `parse_citations`).
+    let chars: Vec<char> = out.chars().collect();
+    let mut clean = String::with_capacity(out.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let boundary = i == 0 || !chars[i - 1].is_alphanumeric();
+        if (c == 'L' || c == 'l') && boundary {
+            let mut j = i + 1;
+            let mut digits = 0usize;
+            while j < chars.len() && chars[j].is_ascii_digit() && digits < 9 {
+                j += 1;
+                digits += 1;
+            }
+            let ends_clean = j >= chars.len() || !chars[j].is_alphanumeric();
+            if digits > 0 && ends_clean {
+                i = j;
+                continue;
+            }
+        }
+        clean.push(c);
+        i += 1;
+    }
+    let joined = clean.split_whitespace().collect::<Vec<_>>().join(" ");
     // Removing a mark in front of punctuation must not leave a gap ("Thursday .").
     joined
         .replace(" .", ".")
@@ -121,11 +144,105 @@ const NOT_NAMES: [&str; 22] = [
     "action", "owner", "due", "not", "stated", "unknown", "yes", "no",
 ];
 
+fn normalize_word(raw: &str) -> String {
+    let w = raw
+        .trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+        .to_lowercase();
+    let w = w
+        .strip_suffix("'s")
+        .or_else(|| w.strip_suffix("\u{2019}s"))
+        .unwrap_or(&w);
+    w.trim_matches(['\'', '\u{2019}']).to_string()
+}
+
 fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+        .map(normalize_word)
         .filter(|w| !w.is_empty())
-        .map(|w| w.trim_matches('\'').to_lowercase())
         .collect()
+}
+
+/// Normalize one numeric token (optional leading `-`, digits with optional `.fraction`).
+/// Preserves zero (`"0"`), decimals (`"0.5"`), and signs (`"-5"`).
+fn normalize_number(raw: &str) -> String {
+    let (neg, body) = match raw.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, raw),
+    };
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((a, b)) => (a, Some(b)),
+        None => (body, None),
+    };
+    let int_clean = int_part.trim_start_matches('0');
+    let int_str = if int_clean.is_empty() { "0" } else { int_clean };
+    let frac_clean = frac_part
+        .map(|f| f.trim_end_matches('0'))
+        .filter(|f| !f.is_empty());
+    let mut out = String::new();
+    if neg && (int_str != "0" || frac_clean.is_some()) {
+        out.push('-');
+    }
+    out.push_str(int_str);
+    if let Some(f) = frac_clean {
+        out.push('.');
+        out.push_str(f);
+    }
+    out
+}
+
+/// Extract normalized numbers from text: collapses thousands separators (`5,000` -> `5000`),
+/// preserves zeros (`0`), decimals (`0.5`), and negative signs (`-5`), while splitting times
+/// like `10:30` into `10` and `30`.
+fn extract_numbers(text: &str) -> BTreeSet<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = BTreeSet::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let neg = chars[i] == '-'
+            && (i == 0 || !chars[i - 1].is_alphanumeric())
+            && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if chars[i].is_ascii_digit() || neg {
+            let mut tok = String::new();
+            if neg {
+                tok.push('-');
+                i += 1;
+            }
+            let mut seen_dot = false;
+            while i < chars.len() {
+                let c = chars[i];
+                if c.is_ascii_digit() {
+                    tok.push(c);
+                    i += 1;
+                } else if c == ','
+                    && !seen_dot
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+                {
+                    // Thousands separator inside a number (`5,000` -> `5000`).
+                    i += 1;
+                } else if c == '.'
+                    && !seen_dot
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit)
+                {
+                    seen_dot = true;
+                    tok.push('.');
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.insert(normalize_number(&tok));
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn is_numeric_fact(fact: &str) -> bool {
+    let body = fact.strip_prefix('-').unwrap_or(fact);
+    !body.is_empty()
+        && body.chars().any(|c| c.is_ascii_digit())
+        && body.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// A capitalized word at the start of a sentence is only checked as a name when a verb that
@@ -162,8 +279,10 @@ const ACTOR_VERBS: [&str; 24] = [
 /// capitalized words that look like names.
 pub fn checkable_facts(claim: &str) -> BTreeSet<String> {
     let tokens: Vec<&str> = claim.split_whitespace().collect();
-    let clean =
-        |raw: &str| -> String { raw.trim_matches(|c: char| !c.is_alphanumeric()).to_string() };
+    let clean = |raw: &str| -> String {
+        raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '\u{2019}')
+            .to_string()
+    };
     let mut facts = BTreeSet::new();
     let mut sentence_start = true;
     for (i, raw) in tokens.iter().enumerate() {
@@ -173,24 +292,26 @@ pub fn checkable_facts(claim: &str) -> BTreeSet<String> {
             sentence_start = ends_sentence || sentence_start;
             continue;
         }
-        let lower = word.to_lowercase();
         if word.chars().any(|c| c.is_ascii_digit()) {
-            // "3pm" and "15th" check the number part; "10:30" is split into 10 and 30.
-            for part in raw.split(|c: char| !c.is_ascii_digit()) {
-                if !part.is_empty() {
-                    facts.insert(part.trim_start_matches('0').to_string());
-                }
-            }
-        } else if WEEKDAYS.contains(&lower.as_str()) || MONTHS.contains(&lower.as_str()) {
-            facts.insert(lower);
-        } else if word.chars().next().is_some_and(char::is_uppercase)
-            && !NOT_NAMES.contains(&lower.as_str())
-            && word.chars().count() > 1
-        {
-            let next = tokens.get(i + 1).map(|t| clean(t).to_lowercase());
-            let actor = next.is_some_and(|n| ACTOR_VERBS.contains(&n.as_str()));
-            if !sentence_start || actor {
+            facts.extend(extract_numbers(raw));
+        } else {
+            let lower = normalize_word(&word);
+            if WEEKDAYS.contains(&lower.as_str()) || MONTHS.contains(&lower.as_str()) {
                 facts.insert(lower);
+            } else if word.chars().next().is_some_and(char::is_uppercase)
+                && !NOT_NAMES.contains(&lower.as_str())
+                && lower.chars().count() > 1
+            {
+                let next = tokens.get(i + 1).map(|t| normalize_word(&clean(t)));
+                let actor = next.is_some_and(|n| ACTOR_VERBS.contains(&n.as_str()));
+                if !sentence_start || actor {
+                    for part in word.split('-') {
+                        let p = normalize_word(part);
+                        if p.chars().count() > 1 && !NOT_NAMES.contains(&p.as_str()) {
+                            facts.insert(p);
+                        }
+                    }
+                }
             }
         }
         sentence_start = ends_sentence;
@@ -199,11 +320,12 @@ pub fn checkable_facts(claim: &str) -> BTreeSet<String> {
     facts
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Plain rejection kind (never carries transcript or claim text; CLAUDE.md rule 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reject {
     NoCitation,
     UnknownLine,
-    UnsupportedFact(String),
+    UnsupportedFact,
 }
 
 /// Looks lines up by id.
@@ -219,6 +341,36 @@ impl<'a> Evidence<'a> {
             by_id: lines.iter().map(|l| (l.id, l)).collect(),
             participants: participants.iter().map(|p| p.to_lowercase()).collect(),
         }
+    }
+
+    /// True if at least one cited line was spoken by `speaker`.
+    pub fn has_speaker(&self, cited: &[u64], speaker: &str) -> bool {
+        cited.iter().any(|id| {
+            self.by_id
+                .get(id)
+                .is_some_and(|l| l.speaker.eq_ignore_ascii_case(speaker))
+        })
+    }
+
+    /// True if every word in `name` is supported by the cited lines or the participant list.
+    pub fn name_supported(&self, name: &str, cited: &[u64]) -> bool {
+        let mut source = String::new();
+        for id in cited {
+            if let Some(l) = self.by_id.get(id) {
+                source.push(' ');
+                source.push_str(&l.text);
+                source.push(' ');
+                source.push_str(&l.speaker);
+            }
+        }
+        let source_words: BTreeSet<String> = words(&source).into_iter().collect();
+        let participant_words: BTreeSet<String> =
+            self.participants.iter().flat_map(|p| words(p)).collect();
+        let name_words = words(name);
+        !name_words.is_empty()
+            && name_words
+                .iter()
+                .all(|w| source_words.contains(w) || participant_words.contains(w))
     }
 
     /// `provided` is the set of ids the model was shown: citing anything else is rejected.
@@ -240,16 +392,11 @@ impl<'a> Evidence<'a> {
             source.push_str(&l.speaker);
         }
         let source_words: BTreeSet<String> = words(&source).into_iter().collect();
-        let source_numbers: BTreeSet<String> = source
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|p| !p.is_empty())
-            .map(|p| p.trim_start_matches('0').to_string())
-            .collect();
+        let source_numbers = extract_numbers(&source);
         let participant_words: BTreeSet<String> =
             self.participants.iter().flat_map(|p| words(p)).collect();
         for fact in checkable_facts(&strip_citations(claim)) {
-            let numeric = fact.chars().all(|c| c.is_ascii_digit());
-            let found = if numeric {
+            let found = if is_numeric_fact(&fact) {
                 source_numbers.contains(&fact) || number_word_matches(&fact, &source_words)
             } else {
                 let singular = fact.strip_suffix('s').unwrap_or(&fact).to_string();
@@ -260,7 +407,7 @@ impl<'a> Evidence<'a> {
                     || participant_words.contains(&fact)
             };
             if !found {
-                return Err(Reject::UnsupportedFact(fact));
+                return Err(Reject::UnsupportedFact);
             }
         }
         Ok(())
@@ -269,7 +416,8 @@ impl<'a> Evidence<'a> {
 
 /// "fifteenth" in the source supports "15" in the claim, and so on for small numbers.
 fn number_word_matches(n: &str, source: &BTreeSet<String>) -> bool {
-    const WORDS: [(&str, &[&str]); 12] = [
+    const WORDS: [(&str, &[&str]); 13] = [
+        ("0", &["zero"]),
         ("1", &["one", "first"]),
         ("2", &["two", "second"]),
         ("3", &["three", "third"]),
@@ -298,6 +446,7 @@ mod tests {
         assert_eq!(parse_citations("Items [1,2] and [L3]"), vec![1, 2, 3]);
         assert!(parse_citations("a [note] and [2024 plan]").is_empty());
         assert_eq!(strip_citations("Due Thursday [L2]."), "Due Thursday.");
+        assert_eq!(strip_citations("Due Thursday L2."), "Due Thursday.");
     }
 
     use super::*;
@@ -314,6 +463,7 @@ mod tests {
             mk(2, "Me", "I will send them to Dana on the fifteenth."),
             mk(3, "Others", "The vendor call is at 10:30 on Tuesday."),
             mk(4, "Others", "Let's talk about lunch."),
+            mk(5, "Others", "The quote is 5 dollars and 0.5 mg dose."),
         ]
     }
 
@@ -349,6 +499,34 @@ mod tests {
     }
 
     #[test]
+    fn zeros_thousands_decimals_and_signs_are_verified_exactly() {
+        let l = lines();
+        let e = Evidence::new(&l, &[]);
+        let provided = [1, 2, 3, 4, 5];
+        assert_eq!(
+            e.check("The quote is 5 dollars and 0.5 mg", &[5], &provided),
+            Ok(())
+        );
+        // Hallucinated zero, thousands separator, wrong decimal, or negated sign must fail.
+        assert_eq!(
+            e.check("The quote is 0 dollars", &[5], &provided),
+            Err(Reject::UnsupportedFact)
+        );
+        assert_eq!(
+            e.check("The quote is 5,000 dollars", &[5], &provided),
+            Err(Reject::UnsupportedFact)
+        );
+        assert_eq!(
+            e.check("The dose is 50 mg", &[5], &provided),
+            Err(Reject::UnsupportedFact)
+        );
+        assert_eq!(
+            e.check("The change is -5 dollars", &[5], &provided),
+            Err(Reject::UnsupportedFact)
+        );
+    }
+
+    #[test]
     fn supported_claims_pass_and_unsupported_facts_fail() {
         let l = lines();
         let e = Evidence::new(&l, &["Dana Sample".to_string()]);
@@ -357,12 +535,16 @@ mod tests {
         // "Dana" is in the cited line and the fifteenth supports 15.
         assert_eq!(e.check("Send to Dana by the 15th", &[2], &provided), Ok(()));
         assert_eq!(
+            e.check("Dana's report is due on the 15th", &[2], &provided),
+            Ok(())
+        );
+        assert_eq!(
             e.check("Numbers are due Thursday", &[1], &provided),
-            Err(Reject::UnsupportedFact("thursday".into()))
+            Err(Reject::UnsupportedFact)
         );
         assert_eq!(
             e.check("The call is at 10:45", &[3], &provided),
-            Err(Reject::UnsupportedFact("45".into()))
+            Err(Reject::UnsupportedFact)
         );
         assert_eq!(
             e.check("The call is at 10:30 Tuesday", &[3], &provided),
@@ -379,10 +561,10 @@ mod tests {
             e.check("Priya asked for the numbers", &[1], &provided),
             Ok(())
         );
-        assert!(matches!(
+        assert_eq!(
             e.check("Marcus asked for the numbers", &[1], &provided),
-            Err(Reject::UnsupportedFact(_))
-        ));
+            Err(Reject::UnsupportedFact)
+        );
     }
 
     #[test]

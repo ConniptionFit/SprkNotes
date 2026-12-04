@@ -7,6 +7,8 @@ use crate::{AudioError, Resampler, Source};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::HeapRb;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub struct CpalBackend {
@@ -31,9 +33,14 @@ struct CpalStream {
     taken: u64,
     resampler: Resampler,
     scratch: Vec<f32>,
+    dead: Arc<AtomicBool>,
 }
 
 impl PcmStream for CpalStream {
+    fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Relaxed)
+    }
+
     fn read(&mut self, out: &mut Vec<f32>) {
         let mut packets = Vec::new();
         self.read_packets(&mut packets);
@@ -177,7 +184,12 @@ impl Backend for CpalBackend {
         // Room for 10 s of callbacks at the usual 10 ms period; when full, the next mark covers more.
         let (mut mark_prod, marks) = HeapRb::<(u64, Instant)>::new(1_024).split();
         let mut pushed = 0u64;
-        let err_fn = |_e| {}; // errors carry device text; the poll loop notices a dead device instead
+        let dead = Arc::new(AtomicBool::new(false));
+        let dead_cb = Arc::clone(&dead);
+        // Never log error text (may carry device names); flag the stream so LiveCapture reopens it.
+        let err_fn = move |_e| {
+            dead_cb.store(true, Ordering::Relaxed);
+        };
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => device.build_input_stream(
                 &cfg.config(),
@@ -220,6 +232,7 @@ impl Backend for CpalBackend {
             taken: 0,
             resampler: Resampler::new(rate, 16_000),
             scratch: vec![0.0; 8192],
+            dead,
         }))
     }
 }

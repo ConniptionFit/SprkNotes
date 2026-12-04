@@ -53,10 +53,9 @@ function Get-WorkspaceVersion {
   throw 'No version in [workspace.package] of Cargo.toml'
 }
 $ver = Get-WorkspaceVersion
-# MSI and MSIX versions are numbers only. A stable x.y.z stays x.y.z (MSIX: x.y.z.0); x.y.z-beta.N
-# becomes x.y.z.(1000+N) and x.y.z-alpha.N becomes x.y.z.N (same mapping as
-# sprk_update::Version::msi_version). Windows Installer ignores the fourth field when ordering
-# upgrades, so the MSI allows same-version upgrades and the updater, not the MSI, decides order.
+# MSI and MSIX versions are numbers only. A stable x.y.z stays x.y.z for MSI and becomes x.y.z.2000
+# for MSIX (> beta 1000+N > alpha N) so upgrading from pre-release MSIX to stable never fails with
+# downgrade error 0x80073D06. Windows Installer ignores the fourth field when ordering upgrades.
 function ConvertTo-FourPart($v) {
   if ($v -match '^(\d+\.\d+\.\d+)$') { return $v }
   if ($v -match '^(\d+\.\d+\.\d+)-beta\.(\d+)$') { return "$($Matches[1]).$(1000 + [Math]::Min([int]$Matches[2], 999))" }
@@ -64,7 +63,7 @@ function ConvertTo-FourPart($v) {
   throw "Version '$v' must be x.y.z, x.y.z-beta.N or x.y.z-alpha.N"
 }
 $ver4 = ConvertTo-FourPart $ver
-$msix4 = if ($ver4 -match '^\d+\.\d+\.\d+$') { "$ver4.0" } else { $ver4 }
+$msix4 = if ($ver4 -match '^\d+\.\d+\.\d+$') { "$ver4.2000" } else { $ver4 }
 $channel = if ($ver -like '*-alpha.*') { 'alpha' } elseif ($ver -like '*-beta.*') { 'beta' } else { 'stable' }
 Write-Host "SprkNotes release $ver"
 
@@ -215,8 +214,9 @@ if (-not $SkipMsix) {
     Resize assets/icon-1024.png (Join-Path $assets 'StoreLogo.png') 50
     Resize assets/icon-1024.png (Join-Path $assets 'Square44x44Logo.png') 44
     Resize assets/icon-1024.png (Join-Path $assets 'Square150x150Logo.png') 150
+    $escapedPub = [System.Security.SecurityElement]::Escape($Publisher)
     (Get-Content packaging/msix/AppxManifest.xml -Raw).
-      Replace('{{VERSION}}', $msix4).Replace('{{ARCH}}', $a.Name).Replace('{{PUBLISHER}}', $Publisher) |
+      Replace('{{VERSION}}', $msix4).Replace('{{ARCH}}', $a.Name).Replace('{{PUBLISHER}}', $escapedPub) |
       Set-Content (Join-Path $pk 'AppxManifest.xml') -Encoding utf8
     $msix = Join-Path $bundleDir "SprkNotes_${ver}_$($a.Name).msix"
     makeappx.exe pack /d $pk /p $msix /o

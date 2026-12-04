@@ -14,7 +14,7 @@ on:
         description: 'Existing tag to (re)build and publish, for example v0.2.0-alpha.3'
         required: true
 permissions:
-  contents: write
+  contents: read
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
 jobs:
@@ -121,27 +121,22 @@ jobs:
         run: npm ci
       # The signing key is a set of repository secrets (docs/releasing.md, "Android signing key").
       # Every release must be signed with the same key, or phones refuse to update in place.
-      - name: Signing key
+      - name: Build the signed release APK
+        working-directory: app
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SPRK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          SPRK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          SPRK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$SPRK_KEYSTORE_PASSWORD" ] || [ -z "$SPRK_KEY_ALIAS" ] || [ -z "$SPRK_KEY_PASSWORD" ]; then
             echo "::error::Android signing secrets are missing (ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD). No APK is built."
             exit 1
           fi
-          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/sprknotes-release.jks"
-          {
-            echo "SPRK_KEYSTORE_FILE=$RUNNER_TEMP/sprknotes-release.jks"
-            echo "SPRK_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "SPRK_KEY_ALIAS=$KEY_ALIAS"
-            echo "SPRK_KEY_PASSWORD=$KEY_PASSWORD"
-          } >> "$GITHUB_ENV"
-      - name: Build the signed release APK
-        working-directory: app
-        run: |
+          export SPRK_KEYSTORE_FILE="$RUNNER_TEMP/sprknotes-release.jks"
+          trap 'rm -f "$SPRK_KEYSTORE_FILE"' EXIT
+          echo "$KEYSTORE_B64" | base64 -d > "$SPRK_KEYSTORE_FILE"
+          chmod 600 "$SPRK_KEYSTORE_FILE"
           code=$(../scripts/android-version-code.sh "${TAG#v}")
           echo "versionCode $code"
           cargo tauri android build --apk --target aarch64 --ci --config "{\"bundle\":{\"android\":{\"versionCode\":$code}}}"
@@ -167,6 +162,8 @@ jobs:
 
   publish:
     needs: [windows, android]
+    permissions:
+      contents: write
     # Publish the Windows release even when the Android job failed or was skipped.
     if: ${{ !cancelled() && needs.windows.result == 'success' }}
     runs-on: ubuntu-latest

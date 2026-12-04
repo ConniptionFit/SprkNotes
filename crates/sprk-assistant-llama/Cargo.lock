@@ -694,17 +694,18 @@ dependencies = [
 
 [[package]]
 name = "sprk-assistant"
-version = "0.1.0"
+version = "0.2.0-alpha.16"
 dependencies = [
  "serde",
  "serde_json",
  "sprk-config",
+ "sprk-models",
  "thiserror 1.0.69",
 ]
 
 [[package]]
 name = "sprk-assistant-llama"
-version = "0.1.0"
+version = "0.2.0-alpha.16"
 dependencies = [
  "llama-cpp-2",
  "sprk-assistant",
@@ -714,14 +715,15 @@ dependencies = [
 
 [[package]]
 name = "sprk-config"
-version = "0.1.0"
+version = "0.2.0-alpha.16"
 dependencies = [
+ "serde_json",
  "windows",
 ]
 
 [[package]]
 name = "sprk-models"
-version = "0.1.0"
+version = "0.2.0-alpha.16"
 dependencies = [
  "base64",
  "ed25519-dalek",

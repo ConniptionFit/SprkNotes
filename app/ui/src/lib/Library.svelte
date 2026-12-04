@@ -12,6 +12,8 @@
     oncontinue,
     canContinue = true,
     notice = "",
+    initialEntry = null,
+    onopened,
   }: {
     api: Backend | undefined;
     onback: () => void;
@@ -22,6 +24,9 @@
     /** False while a session runs: only one session at a time. */
     canContinue?: boolean;
     notice?: string;
+    /** When set (e.g. clicking Open on a Home recent item), open this transcript immediately. */
+    initialEntry?: LibraryEntry | null;
+    onopened?: () => void;
   } = $props();
 
   let query = $state("");
@@ -237,6 +242,14 @@
     clearTimeout(timer);
     timer = setTimeout(refresh, loaded ? 200 : 0);
     return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (initialEntry && api) {
+      const target = initialEntry;
+      onopened?.();
+      show(target);
+    }
   });
 
   async function show(entry: LibraryEntry) {

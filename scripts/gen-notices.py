@@ -22,9 +22,12 @@ if missing:
 path = root / "THIRD_PARTY_NOTICES.md"
 text = path.read_text()
 head = text.split("## License summary (Rust crates)")[0]
+tail = ""
+if "\n## Fonts\n" in text:
+    tail = "\n## Fonts\n" + text.split("\n## Fonts\n", 1)[1]
 body = "## License summary (Rust crates)\n" + "".join(
     f"- {k}: {v}\n" for k, v in counts.most_common())
 body += "\n## Crates\n| Crate | Version | License |\n|---|---|---|\n" + "".join(
     f"| {n} | {v} | {l} |\n" for n, v, l in sorted(rows))
-path.write_text(head + body)
+path.write_text(head + body + tail)
 print(f"{sum(counts.values())} crates, {len(counts)} license expressions")

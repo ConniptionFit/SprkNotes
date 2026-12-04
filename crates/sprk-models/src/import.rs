@@ -1,7 +1,7 @@
 //! Import and promotion flow (SPEC 16.6): detect, verify, extract to staging, atomic rename,
 //! smoke test, activate, clean up. Any failure rejects the pack and keeps the current model.
 use crate::manifest::Manifest;
-use crate::pack::{extract_pack, verify_pack, PackError, VerifyOptions};
+use crate::pack::{PackError, VerifyOptions};
 use crate::store::ModelStore;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,12 +42,18 @@ fn log(store: &ModelStore, pack: &Path, result: &str, reason: &str, now: &str) {
     }
 }
 
+fn in_incoming(store: &ModelStore, pack: &Path) -> bool {
+    pack.parent() == Some(store.root().join("incoming").as_path())
+}
+
 fn reject(store: &ModelStore, pack: &Path, reason: String, now: &str) -> ImportOutcome {
     let dir = store.root().join("incoming").join("rejected");
     if std::fs::create_dir_all(&dir).is_ok() {
         if let Some(name) = pack.file_name() {
             let target = dir.join(name);
-            let _ = std::fs::rename(pack, &target);
+            if in_incoming(store, pack) {
+                let _ = std::fs::rename(pack, &target);
+            }
             let mut reason_file = target.into_os_string();
             reason_file.push(".reason.txt");
             let _ = std::fs::write(PathBuf::from(reason_file), &reason);
@@ -64,46 +70,56 @@ pub fn import_pack(
     o: &ImportOptions,
     smoke: &dyn SmokeTester,
 ) -> ImportOutcome {
-    let verified = match verify_pack(pack, &o.verify) {
-        Ok(v) => v,
-        Err(e) => return reject(store, pack, e.to_string(), o.now),
-    };
-    if verified.manifest.kind != store.pack_kind() {
-        let reason = format!(
-            "this is {} pack and this store holds {} packs",
-            if verified.manifest.kind == crate::manifest::KIND_ASSISTANT {
-                "an assistant"
-            } else {
-                "a transcription"
-            },
-            store.pack_kind()
-        );
-        return reject(store, pack, reason, o.now);
-    }
-    let iv = crate::store::id_version(&verified.manifest.id, &verified.manifest.version);
-    let final_dir = store.model_dir(&iv);
-    let staging = store.root().join(".staging").join(&iv);
+    let staging = store
+        .root()
+        .join(".staging")
+        .join(format!("import-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    if !final_dir.exists() {
-        if let Err(e) = extract_pack(pack, &staging) {
+    let verified = match crate::pack::verify_and_extract_pack(pack, &staging, &o.verify, |v| {
+        if v.manifest.kind != store.pack_kind() {
+            return Err(format!(
+                "this is {} pack and this store holds {} packs",
+                if v.manifest.kind == crate::manifest::KIND_ASSISTANT {
+                    "an assistant"
+                } else {
+                    "a transcription"
+                },
+                store.pack_kind()
+            ));
+        }
+        Ok(())
+    }) {
+        Ok(v) => v,
+        Err(Ok(reason)) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return reject(store, pack, reason, o.now);
+        }
+        Err(Err(e)) => {
             let _ = std::fs::remove_dir_all(&staging);
             return reject(store, pack, e.to_string(), o.now);
         }
-        // Atomic rename on the same volume.
-        if let Err(e) = std::fs::rename(&staging, &final_dir) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return reject(store, pack, PackError::Io(e).to_string(), o.now);
-        }
-    }
-    if let Err(reason) = smoke.smoke(&final_dir, &verified.manifest) {
-        let _ = std::fs::remove_dir_all(&final_dir);
+    };
+    let iv = crate::store::id_version(&verified.manifest.id, &verified.manifest.version);
+    let final_dir = store.model_dir(&iv);
+    // Smoke-test inside staging before touching final_dir so a failing pack never replaces an
+    // already-installed version or leaves a broken directory behind.
+    if let Err(reason) = smoke.smoke(&staging, &verified.manifest) {
+        let _ = std::fs::remove_dir_all(&staging);
         return reject(store, pack, format!("smoke test failed: {reason}"), o.now);
     }
+    if final_dir.exists() {
+        let _ = std::fs::remove_dir_all(&staging);
+    } else if let Err(e) = std::fs::rename(&staging, &final_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return reject(store, pack, PackError::Io(e).to_string(), o.now);
+    }
     let activated = o.activate && store.activate(&iv, o.now).is_ok();
-    let done = store.root().join("incoming").join("processed");
-    if std::fs::create_dir_all(&done).is_ok() {
-        if let Some(name) = pack.file_name() {
-            let _ = std::fs::rename(pack, done.join(name));
+    if in_incoming(store, pack) {
+        let done = store.root().join("incoming").join("processed");
+        if std::fs::create_dir_all(&done).is_ok() {
+            if let Some(name) = pack.file_name() {
+                let _ = std::fs::rename(pack, done.join(name));
+            }
         }
     }
     store.prune(o.keep_versions);

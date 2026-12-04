@@ -23,6 +23,11 @@ pub trait PcmStream {
             });
         }
     }
+    /// True when the OS invalidated this stream (for example Bluetooth A2DP/HFP switch or audio
+    /// service reset) so `LiveCapture` reopens it even if the friendly device name did not change.
+    fn is_dead(&self) -> bool {
+        false
+    }
 }
 
 /// Audio a device delivered in one go (16 kHz mono).
@@ -176,8 +181,10 @@ impl Slot {
                 self.fill(lag - latency, frames);
             }
         } else {
-            self.latency = Some(self.latency.map_or(lag, |l| (l * 15 + lag) / 16));
-            if lag > STALL_FILL_AFTER_MS * 16 {
+            if lag <= STALL_FILL_AFTER_MS * 16 {
+                self.latency = Some(self.latency.map_or(lag, |l| (l * 15 + lag) / 16));
+            }
+            if lag > latency.saturating_add(STALL_FILL_AFTER_MS * 16) {
                 self.fill(lag - latency, frames);
             }
         }
@@ -327,9 +334,26 @@ impl LiveCapture {
             return;
         }
         let want = self.backend.default_device(source);
+        let dead = self.slots[i]
+            .open
+            .as_ref()
+            .is_some_and(|(_, s)| s.is_dead());
+        if dead {
+            self.slots[i].open = None;
+        }
         let have = self.slots[i].open.as_ref().map(|(d, _)| d.clone());
         match (want, have) {
-            (None, None) => {}
+            (None, None) => {
+                if dead {
+                    self.slots[i].clock = None;
+                    self.slots[i].last_arrival = None;
+                    self.slots[i].latency = None;
+                    if !self.slots[i].was_unavailable {
+                        self.slots[i].was_unavailable = true;
+                        self.events.push(CaptureEvent::Unavailable(source));
+                    }
+                }
+            }
             (None, Some(_)) => {
                 self.slots[i].open = None;
                 self.slots[i].clock = None;
@@ -350,7 +374,7 @@ impl LiveCapture {
                     slot.was_unavailable = false;
                     if restored {
                         self.events.push(CaptureEvent::Restored(source));
-                    } else if have.is_some() {
+                    } else if have.is_some() || dead {
                         self.events.push(CaptureEvent::DeviceChanged(source));
                     }
                 }

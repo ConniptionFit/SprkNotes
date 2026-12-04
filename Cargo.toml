@@ -32,3 +32,16 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+[profile.release]
+# Keep panic = "unwind" so session-thread catch_unwind flushes transcripts on panic.
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev.package.sonora-aec3]
+opt-level = 3
+[profile.dev.package.sonora-fft]
+opt-level = 3
+[profile.dev.package.sonora-simd]
+opt-level = 3

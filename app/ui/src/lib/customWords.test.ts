@@ -3,7 +3,7 @@ import { changed, lastNote, lines } from "./customWords";
 
 describe("lines", () => {
   it("keeps one entry per line and drops blank ones", () => {
-    expect(lines("  metoprolol \r\n\n Charlie Mertens\n   \n")).toEqual(["metoprolol", "Charlie Mertens"]);
+    expect(lines("  metoprolol \r\n\n Taylor Vance\n   \n")).toEqual(["metoprolol", "Taylor Vance"]);
     expect(lines("")).toEqual([]);
   });
 });

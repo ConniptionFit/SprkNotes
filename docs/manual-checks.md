@@ -66,6 +66,6 @@ Once the Windows-only code lands, one pass in `sprk-winvm` covers it:
 - [ ] Create a folder and a subfolder, move a transcript in, rename the folder, then **View in folder** opens the new place. Rename a transcript and confirm the file name and the `.sprknotes` sidecar follow.
 - [ ] **Delete**: the transcript and its sidecar land in the Recycle Bin and **Restore** brings them back; a summary next to it stays. With a session running, rename, move and delete of its transcript are refused with "End the current session first."
 
-## Decisions for John
+## Decisions for the product owner
 - [ ] Parakeet needs a CC-BY-4.0 attribution notice: approve the wording for the About screen and README.
 - [ ] Bundle Parakeet in the installer (about 460 MiB) or ship small and add the pack by RMM: chosen **bundle** (2026-11-19). Confirm installer size is acceptable for MSIX and Intune.

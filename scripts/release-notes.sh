@@ -30,4 +30,8 @@ git log --no-merges --pretty='- %s (%h)' "$range" | grep -vE '^- chore\(release\
 echo
 echo "</details>"
 echo
-echo "Unsigned Windows builds (pilot use). Check downloads against \`SHA256SUMS.txt\`. Installers carry a \`.zip\` suffix: unzip to get the file."
+if [ "$ch" = stable ]; then
+  echo "Check downloads against \`SHA256SUMS.txt\`. Installers carry a \`.zip\` suffix: unzip to get the file."
+else
+  echo "Pre-release build (pilot use). Check downloads against \`SHA256SUMS.txt\`. Installers carry a \`.zip\` suffix: unzip to get the file."
+fi

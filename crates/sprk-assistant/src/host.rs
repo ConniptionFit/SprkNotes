@@ -73,6 +73,7 @@ where
                     }
                 }
                 Request::Shutdown => {
+                    reader_gate.control.set(Control::Cancel);
                     let _ = tx.send(req);
                     return;
                 }
@@ -83,6 +84,7 @@ where
                 }
             }
         }
+        reader_gate.control.set(Control::Cancel);
         let _ = tx.send(Request::Shutdown);
     });
 

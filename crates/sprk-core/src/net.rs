@@ -15,20 +15,51 @@ impl Https {
     fn open(url: &str) -> Result<(Box<dyn Read + Send + Sync>, Option<u64>), RemoteError> {
         check_https(url)?;
         let agent = ureq::AgentBuilder::new()
-            .redirects(5)
+            .redirects(0)
+            .user_agent("SprkNotes")
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
             .build();
-        let resp = agent.get(url).call().map_err(|_| RemoteError::Network)?;
-        // A redirect must not have downgraded to http.
-        check_https(resp.get_url())?;
-        if resp.status() != 200 {
-            return Err(RemoteError::Network);
+        let mut current = url.to_string();
+        for _ in 0..=5 {
+            check_https(&current)?;
+            let resp = agent
+                .get(&current)
+                .call()
+                .map_err(|_| RemoteError::Network)?;
+            let status = resp.status();
+            if matches!(status, 301 | 302 | 303 | 307 | 308) {
+                let Some(loc) = resp.header("Location") else {
+                    return Err(RemoteError::Network);
+                };
+                // Resolve relative redirects against the current https origin; reject any downgrade.
+                let next = if loc.starts_with("https://") || loc.starts_with("http://") {
+                    loc.to_string()
+                } else if loc.starts_with('/') {
+                    let after_scheme = current
+                        .strip_prefix("https://")
+                        .ok_or(RemoteError::NotHttps)?;
+                    let origin = after_scheme
+                        .split('/')
+                        .next()
+                        .ok_or(RemoteError::NotHttps)?;
+                    format!("https://{origin}{loc}")
+                } else {
+                    return Err(RemoteError::NotHttps);
+                };
+                check_https(&next)?;
+                current = next;
+                continue;
+            }
+            if status != 200 {
+                return Err(RemoteError::Network);
+            }
+            let declared = resp
+                .header("Content-Length")
+                .and_then(|v| v.parse::<u64>().ok());
+            return Ok((resp.into_reader(), declared));
         }
-        let declared = resp
-            .header("Content-Length")
-            .and_then(|v| v.parse::<u64>().ok());
-        Ok((resp.into_reader(), declared))
+        Err(RemoteError::Network)
     }
 
     fn pump(

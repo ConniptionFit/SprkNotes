@@ -4,7 +4,7 @@ Status: accepted (alpha.5). Related: ADR-013 (AEC3), SPEC 4.1 and 4.2.
 
 ## Context
 A Bluetooth headset in a real meeting produced Me and Others lines "seemingly at random", and Me lines appeared even with the
-headset mic muted. John asked whether the two streams could be processed completely separately, tagged at capture, and
+headset mic muted. The product owner asked whether the two streams could be processed completely separately, tagged at capture, and
 what free or standard software could cancel one against the other.
 
 ## Findings

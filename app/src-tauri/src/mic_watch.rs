@@ -36,27 +36,32 @@ fn run(app: AppHandle, source: Box<dyn MicUse>) {
     loop {
         std::thread::sleep(POLL);
         let busy = app.state::<crate::AppState>().busy();
-        // Reading the data is cheap, but skip it entirely while a session runs.
-        let apps = if busy {
+        // Skip Registry enumeration when a session runs, the prompt is disabled, or main is open.
+        let skip_poll =
+            busy || !crate::shell::mic_prompt_enabled(&app) || !crate::shell::main_away(&app);
+        let apps = if skip_poll {
             Vec::new()
         } else {
             crate::shell::mic_prompt_wanted(&app, source.apps_in_use())
         };
         let in_use = busy || !apps.is_empty();
         let now = began.elapsed().as_millis() as u64;
-        match watch.poll(now, in_use, busy) {
+        let just_asked = match watch.poll(now, in_use, busy) {
             MicPrompt::Ask => {
                 let a = app.clone();
                 let _ = app.run_on_main_thread(move || crate::shell::show_mic_prompt(&a, apps));
+                true
             }
             MicPrompt::Withdraw => {
                 let a = app.clone();
                 let _ = app.run_on_main_thread(move || crate::shell::hide_mic_prompt(&a));
+                false
             }
-            MicPrompt::Nothing => {}
-        }
-        if !crate::shell::mic_prompt_up(&app) {
-            // Answered, or never shown because the app was in front: one question per hold.
+            MicPrompt::Nothing => false,
+        };
+        // Only check mic_prompt_up() on subsequent ticks so the async main-thread show_mic_prompt
+        // dispatch is not immediately marked answered before it runs.
+        if !just_asked && !crate::shell::mic_prompt_up(&app) {
             watch.answered();
         }
     }

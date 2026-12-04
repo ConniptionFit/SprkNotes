@@ -200,26 +200,44 @@ impl AssistantEngine for RemoteEngine {
             temperature: req.temperature,
             stop: req.stop.clone(),
         })?;
-        let started = Instant::now();
+        let mut last_tick = Instant::now();
+        let mut active = Duration::ZERO;
         let mut sent = Control::Run;
-        let mut cancel_sent = false;
+        let mut cancel_at: Option<Instant> = None;
+        const CANCEL_GRACE: Duration = Duration::from_secs(2);
         loop {
+            let now = Instant::now();
+            if sent != Control::Hold {
+                active += now.saturating_duration_since(last_tick);
+            }
+            last_tick = now;
+
             // Mirror the caller's run control to the helper whenever it changes.
             let want = control.state();
-            if want != sent && !cancel_sent {
+            if want != sent && cancel_at.is_none() {
                 let msg = match want {
                     Control::Run => Request::Resume { id },
                     Control::Hold => Request::Hold { id },
                     Control::Cancel => Request::Cancel { id },
                 };
                 self.send(&msg)?;
-                cancel_sent = want == Control::Cancel;
+                if want == Control::Cancel {
+                    cancel_at = Some(now);
+                }
                 sent = want;
             }
-            // A held request does not count against the time limit.
-            if want != Control::Hold && !cancel_sent && started.elapsed() > self.request_timeout {
+            // A held request does not count against the active time limit.
+            if want != Control::Hold && cancel_at.is_none() && active > self.request_timeout {
                 self.send(&Request::Cancel { id })?;
-                cancel_sent = true;
+                cancel_at = Some(now);
+            }
+            if cancel_at.is_some_and(|t| now.saturating_duration_since(t) >= CANCEL_GRACE) {
+                if let Some(mut c) = self.child.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                self.loaded = false;
+                return Err(EngineError::Cancelled);
             }
             match self.rx.recv_timeout(POLL) {
                 Ok(Response::Text { id: rid, text }) if rid == id => on_text(&text),

@@ -39,7 +39,7 @@ fn threads(options: &EngineOptions) -> i32 {
 const HOTWORDS_SCORE: f32 = 1.5;
 
 pub struct SherpaEngine {
-    recognizer: OfflineRecognizer,
+    recognizer: Option<OfflineRecognizer>,
     /// How to build the recognizer again with word hints. Only for transducer packs that ship
     /// a `bpe_vocab` file: sherpa-onnx needs it to turn a hint into the model's tokens, and
     /// without it the native code stops the process instead of returning an error.
@@ -51,12 +51,13 @@ pub struct SherpaEngine {
 
 impl Engine for SherpaEngine {
     fn transcribe(&mut self, samples_16k_mono: &[f32]) -> Result<Vec<Segment>, AsrError> {
+        let rec = self.recognizer.as_ref().ok_or(AsrError::Load)?;
         let stream = match &self.hotwords {
-            Some(h) => self.recognizer.create_stream_with_hotwords(h),
-            None => self.recognizer.create_stream(),
+            Some(h) => rec.create_stream_with_hotwords(h),
+            None => rec.create_stream(),
         };
         stream.accept_waveform(16_000, samples_16k_mono);
-        self.recognizer.decode(&stream);
+        rec.decode(&stream);
         let text = stream
             .get_result()
             .map(|r| r.text.trim().to_owned())
@@ -71,27 +72,37 @@ impl Engine for SherpaEngine {
         }])
     }
 
-    /// Rebuilds the recognizer with modified beam search and per-stream hotwords. Any failure
-    /// keeps the greedy recognizer already loaded, so transcription goes on exactly as before.
+    /// Rebuilds the recognizer with modified beam search and per-stream hotwords (or restores
+    /// greedy search when `phrases` is empty so stale custom words never carry across sessions).
+    /// Drops the old recognizer first so peak RAM never doubles on a warm engine.
     fn bias_toward(&mut self, phrases: &[String]) -> bool {
-        let Some(base) = &self.hint_cfg else {
+        let Some(base) = self.hint_cfg.clone() else {
             return false;
         };
         let hotwords = crate::custom_words::hint_phrases(phrases);
-        if hotwords.is_empty() {
-            return false;
+        let wanted = (!hotwords.is_empty()).then_some(hotwords);
+        if self.hotwords == wanted && self.recognizer.is_some() {
+            return self.hotwords.is_some();
         }
         let mut cfg = base.clone();
-        cfg.decoding_method = Some("modified_beam_search".into());
-        cfg.max_active_paths = 4;
-        cfg.hotwords_score = HOTWORDS_SCORE;
+        if wanted.is_some() {
+            cfg.decoding_method = Some("modified_beam_search".into());
+            cfg.max_active_paths = 4;
+            cfg.hotwords_score = HOTWORDS_SCORE;
+        }
+        // Release the current recognizer before allocating the replacement (~1 GB).
+        self.recognizer = None;
         match OfflineRecognizer::create(&cfg) {
             Some(r) => {
-                self.recognizer = r;
-                self.hotwords = Some(hotwords);
-                true
+                self.recognizer = Some(r);
+                self.hotwords = wanted;
+                self.hotwords.is_some()
             }
-            None => false,
+            None => {
+                self.recognizer = OfflineRecognizer::create(&base);
+                self.hotwords = None;
+                false
+            }
         }
     }
 }
@@ -140,7 +151,7 @@ fn create(
 ) -> Result<Box<dyn Engine>, AsrError> {
     let recognizer = OfflineRecognizer::create(&cfg).ok_or(AsrError::Rejected)?;
     Ok(Box::new(SherpaEngine {
-        recognizer,
+        recognizer: Some(recognizer),
         hint_cfg,
         hotwords: None,
     }))
@@ -269,6 +280,15 @@ impl Vad for SileroVad {
     }
     fn pending_since(&self) -> Option<u64> {
         self.speech_since
+    }
+    fn reset(&mut self) -> bool {
+        self.vad.reset();
+        self.history.clear();
+        self.hist_base = 0;
+        self.offset = 0;
+        self.prev_end = 0;
+        self.speech_since = None;
+        true
     }
     fn flush(&mut self) -> Vec<Utterance> {
         self.vad.flush();

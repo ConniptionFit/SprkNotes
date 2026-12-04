@@ -38,7 +38,7 @@ const ACTIVE: f32 = 0.002;
 /// quiet while a video plays. Mic sound not clearly above that expected level is the speakers.
 const SUP_WINDOW: usize = 30; // 300 ms levels
 const SUP_EVERY: u32 = 5; // decide every 50 ms
-const SUP_HISTORY: usize = 1_500; // coupling samples kept (about 15 s)
+const SUP_HISTORY: usize = 300; // coupling samples kept (15 s at 50 ms each)
 const SUP_MIN_SAMPLES: usize = 20;
 const SUP_SETTLED: usize = 100; // 5 s of decisions
 const SUP_PERCENTILE: f32 = 0.35;
@@ -53,7 +53,7 @@ fn level(x: &[f32]) -> f32 {
     x.iter().map(|v| v.abs()).sum::<f32>() / x.len().max(1) as f32
 }
 
-/// Best normalized correlation between `x[t]` and `y[t - lag]` over the last `window` frames,
+/// Best normalized correlation between `x[t]` and `y[t - lag]` over `window` frames,
 /// for lags in `lags`. None when the history is too short or either side is flat.
 fn best_corr(
     x: &VecDeque<f32>,
@@ -67,26 +67,37 @@ fn best_corr(
     if n < window + max_lag + max_back {
         return None;
     }
-    let xs: Vec<f32> = x.iter().rev().take(window).copied().collect(); // newest first
-    let mean = |v: &[f32]| v.iter().sum::<f32>() / v.len() as f32;
-    let mx = mean(&xs);
+    // Offset `xs` by `max_back` so even negative lags (`max_back + lag >= 0`) slice `ys` directly
+    // without clamping to `ys[0]` or allocating per lag.
+    let xs: Vec<f32> = x
+        .iter()
+        .rev()
+        .skip(max_back)
+        .take(window)
+        .copied()
+        .collect();
+    let inv_w = 1.0 / window as f32;
+    let mx = xs.iter().sum::<f32>() * inv_w;
     let vx: f32 = xs.iter().map(|a| (a - mx) * (a - mx)).sum();
     if vx < 1e-9 {
         return None;
     }
-    let ys: Vec<f32> = y.iter().rev().copied().collect(); // newest first
+    let ys: Vec<f32> = y
+        .iter()
+        .rev()
+        .take(window + max_lag + max_back)
+        .copied()
+        .collect();
     let mut best: Option<(i32, f32)> = None;
     for lag in lags {
-        let off = lag as isize;
-        let seg: Vec<f32> = (0..window as isize)
-            .map(|t| ys.get((t + off).max(0) as usize).copied().unwrap_or(0.0))
-            .collect();
-        let my = mean(&seg);
+        let start = (max_back as isize + lag as isize) as usize;
+        let seg = &ys[start..start + window];
+        let my = seg.iter().sum::<f32>() * inv_w;
         let vy: f32 = seg.iter().map(|a| (a - my) * (a - my)).sum();
         if vy < 1e-9 {
             continue;
         }
-        let cov: f32 = xs.iter().zip(&seg).map(|(a, b)| (a - mx) * (b - my)).sum();
+        let cov: f32 = xs.iter().zip(seg).map(|(a, b)| (a - mx) * (b - my)).sum();
         let c = cov / (vx * vy).sqrt();
         if best.is_none_or(|(_, b)| c > b) {
             best = Some((lag, c));
@@ -144,7 +155,11 @@ pub struct EchoPath {
     lag_frames: usize,
     /// Recent mic-to-reference level ratios while the speakers play.
     ratios: VecDeque<f32>,
+    sup_scratch: Vec<f32>,
     sup_hold: u32,
+    /// True once acoustic speaker-to-mic correlation has been observed on the current devices.
+    /// Stays false on headsets with isolated audio so transcript dedupe preserves short affirmations.
+    bleed_detected: bool,
     /// Energy of the previous mic frame (for the output cap).
     prev_in: f32,
 }
@@ -187,9 +202,17 @@ impl EchoPath {
             hold: (TARGET_DELAY_MS * 16) as usize,
             lag_frames: (TARGET_DELAY_MS / FRAME_MS) as usize,
             ratios: VecDeque::new(),
+            sup_scratch: Vec::with_capacity(SUP_HISTORY),
             sup_hold: 0,
+            bleed_detected: false,
             prev_in: 0.0,
         }
+    }
+
+    /// True once acoustic coupling between speakers and microphone has been detected since this
+    /// echo path started (false on headsets with no speaker-to-mic bleed).
+    pub fn bleed_detected(&self) -> bool {
+        self.bleed_detected
     }
 
     /// 16 kHz mono samples that went to the speakers (the loopback stream).
@@ -307,6 +330,7 @@ impl EchoPath {
         if let Some((_, c)) = best_corr(&self.env_clean, &self.env_ref, GATE_WINDOW, GATE_LAGS) {
             if c >= GATE_CORR {
                 self.gate_hold = GATE_HANGOVER;
+                self.bleed_detected = true;
             }
         }
     }
@@ -344,17 +368,18 @@ impl EchoPath {
         if self.ratios.len() < SUP_MIN_SAMPLES {
             return;
         }
-        let mut sorted: Vec<f32> = self.ratios.iter().copied().collect();
-        sorted.sort_by(f32::total_cmp);
+        self.sup_scratch.clear();
+        self.sup_scratch.extend(self.ratios.iter().copied());
         // Early on the lowest ratios are the rising edge of a phrase, not the coupling: be more
         // generous until a few seconds of speaker sound have been seen.
-        let pct = if sorted.len() < SUP_SETTLED {
+        let pct = if self.sup_scratch.len() < SUP_SETTLED {
             0.8
         } else {
             SUP_PERCENTILE
         };
-        let coupling = sorted[((sorted.len() - 1) as f32 * pct) as usize];
-        if mic <= coupling * refr * SUP_MARGIN {
+        let idx = ((self.sup_scratch.len() - 1) as f32 * pct) as usize;
+        let (_, coupling, _) = self.sup_scratch.select_nth_unstable_by(idx, f32::total_cmp);
+        if mic <= *coupling * refr * SUP_MARGIN {
             self.sup_hold = SUP_HANGOVER;
         }
     }
@@ -374,6 +399,7 @@ impl EchoPath {
         if c < 0.35 {
             return;
         }
+        self.bleed_detected = true;
         let measured = lag * FRAME_MS;
         if DELAY_OK_MS.contains(&measured) {
             self.off_range = 0;

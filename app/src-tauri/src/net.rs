@@ -109,18 +109,24 @@ impl WinHttp {
                 std::ptr::null_mut(),
             )
             .map_err(|_| RemoteError::Network)?;
-            let mut total = 0u32;
-            let mut tlen = std::mem::size_of::<u32>() as u32;
+            let mut cl_buf = [0u16; 32];
+            let mut tlen = (cl_buf.len() * 2) as u32;
             let declared = WinHttpQueryHeaders(
                 req.0,
-                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_QUERY_CONTENT_LENGTH,
                 PCWSTR::null(),
-                Some(&mut total as *mut u32 as *mut c_void),
+                Some(cl_buf.as_mut_ptr() as *mut c_void),
                 &mut tlen,
                 std::ptr::null_mut(),
             )
             .ok()
-            .map(|_| u64::from(total));
+            .and_then(|()| {
+                let chars = (tlen as usize / 2).min(cl_buf.len());
+                String::from_utf16_lossy(&cl_buf[..chars])
+                    .trim_matches(['\0', ' ', '\r', '\n'])
+                    .parse::<u64>()
+                    .ok()
+            });
             // Order matters for drop: request, then connection, then session.
             Ok((vec![req, conn, session], status, declared))
         }

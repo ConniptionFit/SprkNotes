@@ -1,17 +1,17 @@
 # ADR-015: SprkNotes for Android (Samsung phones)
 
-Status: **proposed** (2026-11-25). John picked the look (Decision 6); accepted when this merges. No Android build is published without his yes.
+Status: **proposed** (2026-11-25). The product owner picked the look (Decision 6); accepted when this merges. No Android build is published without his yes.
 Related: ADR-001 (stack), ADR-003 (default model), ADR-005 (model download), ADR-014 (streams).
 
 ## Context
-Lifespark mostly uses Samsung Galaxy phones. John wants an Android SprkNotes in this repo, Rust-based and as close to
+The target organization mostly uses Samsung Galaxy phones. The product owner wants an Android SprkNotes in this repo, Rust-based and as close to
 the Windows app as possible, that tunes itself to the phone's AI hardware without a bloated installer, and he wants
 future desktop work to port to it easily. Hard rules 1 to 15 in CLAUDE.md apply unchanged: on-device only, no network
 except model packs and app updates, no audio on disk, "transcribing" not "recording".
 
 ## Decision 1: one app, two platforms (Tauri v2 mobile)
 Use Tauri v2's Android target from the **same** `app/src-tauri` crate and the **same** Svelte UI. No second app, no
-Kotlin rewrite, no fork of TrailMix.
+Kotlin rewrite, no fork of a separate Kotlin app.
 
 ```
 crates/                 portable Rust, no Tauri (unchanged rule). Shared by Windows and Android.
@@ -37,7 +37,7 @@ app/ui/src
    scattered through shared code.
 4. Settings and admin policy keys stay one list (SPEC 10.2b); each key says which platforms read it.
 
-**Why not Kotlin (TrailMix fork) or Flutter:** both mean a second UI and a second settings, library and transcript
+**Why not Kotlin (separate Kotlin fork) or Flutter:** both mean a second UI and a second settings, library and transcript
 implementation to keep in step. Tauri mobile reuses the Rust pipeline, transcript writer, model packs and Svelte UI.
 Risk: Tauri mobile is younger than Tauri desktop; Android services and audio need a small Kotlin plugin (below).
 
@@ -89,13 +89,13 @@ Android does not let an app capture another app's call audio (voice-call capture
 playback capture excludes voice communication). So a phone has **one** source: the microphone (built-in, wired or
 Bluetooth headset).
 - The source button reads **Mic** with the same device menu; there is no computer-sound button.
-- **No speaker labels on phones in v1** (John, 2026-11-25). With one mic and no second stream the app cannot
+- **No speaker labels on phones in v1** (product owner, 2026-11-25). With one mic and no second stream the app cannot
   tell people apart reliably, so lines carry a time and no name: not Me, not Others, not Speaker 1. This is the
   mobile reading of rule 13: when the app cannot know who spoke, it says nothing rather than guess. Transcript
   files from a phone leave the speaker field empty.
 - **Person 1, 2 later, only if accurate.** On-device diarization exists (sherpa-onnx ships it for Android), but the
   best open models still misattribute about 11 to 20% of speech on benchmark audio, and a phone on a table with
-  crosstalk will do worse. It is built as a hidden test, measured on real Galaxy audio, and turned on only when John
+  crosstalk will do worse. It is built as a hidden test, measured on real Galaxy audio, and turned on only when the product owner
   approves the numbers. An opt-in voice sample so the owner's lines read Me needs its own ADR (voiceprints are
   biometric data, kept on the phone only).
 - Echo removal and bleed rules are skipped on mobile (there is no second stream to subtract).
@@ -108,7 +108,7 @@ Bluetooth headset).
   Whether NinjaOne can push a private APK to Samsung phones is still unconfirmed; Knox/managed Play is the fallback.
 - App updates use the same signed manifest idea as ADR-011 only where the MDM does not handle updates.
 
-## Decision 6: the look (John's picks, 2026-11-25)
+## Decision 6: the look (product owner picks, 2026-11-25)
 Picked from four interactive mock-ups (A desktop twin, B bottom tabs, C control dock, D conversation):
 - **Layout D, conversation:** the transcript reads as message bubbles, newest at the bottom, with a slim bottom bar
   holding the Mic button and device menu, the waveform, the timer, End and a round Start / Pause button. Library and
@@ -116,9 +116,9 @@ Picked from four interactive mock-ups (A desktop twin, B bottom tabs, C control 
 - **Dark theme by default** on phones (System and Light stay in Settings).
 - **Sound meter matches the desktop exactly:** the same small meter inside the Mic button (shared `waveform.ts`),
   flat when there is no sound. Line wave only (one smooth stroke that swells with the voice), with no setting; Nine
-  bars and Rolling bars are retired on both apps (John, 2026-11-25). No large or scrolling waveform strip: the screen
-  moves as little as possible (John, 2026-11-25).
-- **Settings uses the desktop gear icon**, not a sun (a sun reads as theme or brightness) (John, 2026-11-25).
+  bars and Rolling bars are retired on both apps (product owner, 2026-11-25). No large or scrolling waveform strip: the screen
+  moves as little as possible (product owner, 2026-11-25).
+- **Settings uses the desktop gear icon**, not a sun (a sun reads as theme or brightness) (product owner, 2026-11-25).
 - **No speaker labels** (Decision 4).
 
 ## Consequences
@@ -126,20 +126,20 @@ Picked from four interactive mock-ups (A desktop twin, B bottom tabs, C control 
 - CI lints the whole workspace for `aarch64-linux-android` and builds an arm64 debug APK (`android.yml`).
   `gen/android` is committed, because it carries the microphone permission and the first-start mic prompt
   (`MainActivity.kt`); regenerate it only by hand and keep those two. No release or signed APK is published without
-  John's yes.
+  product owner approval.
 - Not on phones in v1: tray, pop-out overlay, keyboard shortcut, Outlook/Teams naming, offer-to-start (Android hides
   other apps' mic use), Summarize hand-off (later via the share sheet).
 
 ## Open items
-1. Speed and RAM of both tiers on a real Galaxy (which models does Lifespark hand out?).
+1. Speed and RAM of both tiers on a real Galaxy (which models does the organization hand out?).
 2. NinjaOne private APK support, or managed Google Play.
-3. Accuracy bar for turning on Person 1, 2 (John decides on measured numbers).
+3. Accuracy bar for turning on Person 1, 2 (product owner decides on measured numbers).
 4. The model download runs inside the app, so it stops if Android closes SprkNotes in the background. A foreground
    service with a progress notification would let it finish with the screen off.
 
 ## Amendment 2026-11-29: first release
-John approved publishing an Android build to the **alpha** channel (this lifts the
-"no APK without John's yes" gate for alphas; beta and stable still need his word).
+The product owner approved publishing an Android build to the **alpha** channel (this lifts the
+"no APK without product owner approval" gate for alphas; beta and stable still need his word).
 - **Distribution for alpha:** the signed arm64 APK is a release asset next to the Windows files, signed with one key kept in
   repository secrets (docs/releasing.md). Company phones still use the MDM path in Decision 5.
 - **Version code:** Tauri ignores the pre-release part of the version, so alphas would all look identical to Android.

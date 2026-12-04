@@ -13,6 +13,8 @@ on:
         description: Keep the debug APK as a 7-day download on this run (public repository)
         type: boolean
         default: false
+permissions:
+  contents: read
 concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true

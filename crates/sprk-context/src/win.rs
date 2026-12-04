@@ -12,7 +12,7 @@ use windows::Win32::Media::Audio::{
     MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -132,12 +132,31 @@ impl Default for WasapiSessions {
     }
 }
 
+struct ComGuard(bool);
+impl ComGuard {
+    fn init_mta() -> Self {
+        // SAFETY: standard MTA COM initialization; CoUninitialize is called on Drop only when
+        // CoInitializeEx returned S_OK or S_FALSE.
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+    }
+}
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: matches a successful CoInitializeEx on this thread.
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 impl WasapiSessions {
     fn read(&self) -> Option<Vec<AudioSession>> {
-        // SAFETY: COM is initialized for this thread (an already-initialized apartment returns
-        // an error we ignore). All interface pointers are owned `windows` wrappers released on drop.
+        let _com = ComGuard::init_mta();
+        // SAFETY: COM is initialized for this thread via `_com`. All interface pointers are owned
+        // `windows` wrappers released on drop before `_com` drops.
         unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let en: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
             let devices = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;

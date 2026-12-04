@@ -109,12 +109,17 @@ impl CaptureThread {
         self.names[slot(s)].as_deref()
     }
 
-    /// Stop and release the devices. If the capture thread panicked, the panic carries on
-    /// here so the session closes the same way as before.
-    pub fn stop(mut self) {
+    /// Stop and release the devices immediately; safe to call more than once.
+    pub fn stop_now(&mut self) {
         if let Err(p) = self.finish() {
             std::panic::resume_unwind(p);
         }
+    }
+
+    /// Stop and release the devices. If the capture thread panicked, the panic carries on
+    /// here so the session closes the same way as before.
+    pub fn stop(mut self) {
+        self.stop_now();
     }
 
     fn finish(&mut self) -> std::thread::Result<()> {

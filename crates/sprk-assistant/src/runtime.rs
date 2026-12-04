@@ -207,7 +207,7 @@ impl Runtime {
         drop(g);
         // Only a request in flight reads this; the next request starts from Run.
         if self.engine.try_lock().is_err() {
-            self.control.set(ctl);
+            self.control.set_if_not_cancelled(ctl);
         }
     }
 

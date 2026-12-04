@@ -54,9 +54,10 @@ fi
 # Cargo.lock records the workspace crates' versions; keep it in step so --locked builds pass.
 cargo update --workspace >/dev/null 2>&1
 (cd app/src-tauri && cargo update --workspace >/dev/null 2>&1)
+(cd crates/sprk-assistant-llama && cargo update --workspace >/dev/null 2>&1)
 "$bump" --check
-git -c user.email=noreply@pwrs.dev -c user.name="SprkNotes release" commit -qam "chore(release): $tag"
-git -c user.email=noreply@pwrs.dev -c user.name="SprkNotes release" tag -a "$tag" -m "SprkNotes $ver"
+git -c user.email=noreply@users.noreply.github.com -c user.name="SprkNotes release" commit -qam "chore(release): $tag"
+git -c user.email=noreply@users.noreply.github.com -c user.name="SprkNotes release" tag -a "$tag" -m "SprkNotes $ver"
 "$rv" guard "$tag"
 echo "Created $tag on $branch."
 if [ "$push" = 1 ]; then git push origin "$branch" "$tag"; echo "Pushed. The release workflow now builds the draft."

@@ -7,6 +7,8 @@ on:
     tags: ['v[0-9]*']
   pull_request:
   workflow_dispatch:
+permissions:
+  contents: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true

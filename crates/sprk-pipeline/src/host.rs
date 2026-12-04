@@ -13,9 +13,9 @@ use crate::{Segment, Speaker};
 use sprk_asr::Engine;
 use sprk_audio::live::{Backend, CaptureEvent};
 use sprk_audio::Source;
-use sprk_context::activity::{ActivityTracker, Exclusions, Timing};
+use sprk_context::activity::Timing;
 use sprk_context::labeling::{call_name, parse_call_title, LabelTracker, Observation, TitleRules};
-use sprk_context::sources::{AudioSession, NoTabs, SourcePoller};
+use sprk_context::sources::AudioSession;
 use sprk_context::Window;
 use sprk_transcript::format::{timestamp, Meta, NameSource, Status};
 use sprk_transcript::library::stamp_prefix;
@@ -557,8 +557,10 @@ fn wait_for_engine(
                 }
             }
             Ok(Cmd::End) | Err(RecvTimeoutError::Disconnected) => {
-                // Keep everything heard up to now, then wait for the engine so it is decoded.
+                // Keep everything heard up to now, stop capture immediately so nothing after End
+                // is ever captured or transcribed, then wait for the engine so buffered speech decodes.
                 let got = keep(capture.sync(), paused);
+                capture.stop_now();
                 early.push(Early::Got(got, now_ms(start)));
                 let left = LOAD_WAIT_MAX.saturating_sub(start.elapsed());
                 let engine = loading.recv_timeout(left).ok().and_then(Result::ok);
@@ -821,9 +823,11 @@ fn run(
 
     // End (or the UI went away): flush, then finalize the file.
     let t = now_ms(&start);
-    let got = capture.sync();
-    apply(got, &mut session, &mut last_device, t, &problem);
-    capture.stop();
+    if !ended {
+        let got = capture.sync();
+        apply(got, &mut session, &mut last_device, t, &problem);
+        capture.stop();
+    }
     if let Some(c) = ctx.as_mut() {
         if session.state() == crate::session::State::Running {
             c.pause(t, &mut session);
@@ -831,6 +835,11 @@ fn run(
     }
     if let Err(e) = session.end(t) {
         problem(e);
+    }
+    for d in session.take_dropped() {
+        if d.speaker == Speaker::Me {
+            events.dropped("Me", &d.text);
+        }
     }
     emit_captions(events.as_ref(), &mut session, t, offset_ms);
     drop(session); // releases the sink's handle on the writer
@@ -862,17 +871,14 @@ fn run(
     events.status(UiStatus::Ready);
 }
 
-/// Context detection running on the session thread: audio sources (SPEC 18) and call context
-/// (SPEC 19). Titles and names only ever go into transcript event lines (CLAUDE.md rule 11).
+/// Context detection running on the session thread: Outlook calendar (SPEC 7) and Teams call
+/// context (SPEC 19). Titles and names only ever go into transcript files (CLAUDE.md rule 11).
 struct Ctx {
     cfg: ContextConfig,
     inputs: Option<ContextInputs>,
-    poller: SourcePoller,
     labels: LabelTracker,
     rules: TitleRules,
-    last_sources_ms: Option<u64>,
     last_call_ms: Option<u64>,
-    windows: Vec<Window>,
     last_label: String,
     /// Still looking for a name for the transcript (SPEC 6.2). Cleared when the person names it.
     auto_name: bool,
@@ -888,19 +894,12 @@ impl Ctx {
     fn new(mut cfg: ContextConfig, auto_name: bool) -> Self {
         let make = std::mem::replace(&mut cfg.make_inputs, Box::new(unreachable_inputs));
         let inputs = Some(make());
-        let poller = SourcePoller::new(ActivityTracker::new(
-            cfg.timing.clone(),
-            Exclusions(cfg.exclusions.clone()),
-        ));
         Ctx {
             cfg,
             inputs,
-            poller,
             labels: LabelTracker::new(),
             rules: TitleRules::default(),
-            last_sources_ms: None,
             last_call_ms: None,
-            windows: Vec::new(),
             last_label: "Others".into(),
             auto_name,
             rank: NameSource::Default,
@@ -933,22 +932,8 @@ impl Ctx {
                 named = Some((subject, NameSource::Calendar));
             }
         }
-        if self.cfg.audio_sources
-            && self
-                .last_sources_ms
-                .is_none_or(|l| t.saturating_sub(l) >= 250)
-        {
-            self.last_sources_ms = Some(t);
-            // Titles come from a window list refreshed at most every 2 s.
-            if self.windows.is_empty() || t % 2_000 < 250 {
-                self.windows = (inputs.windows)();
-            }
-            let sessions = (inputs.sessions)();
-
-            // Audio source activity is tracked (it can name an unnamed transcript) but is not
-            // written into the transcript: start and end lines were noise for the reader.
-            let _ = self.poller.poll(t, &sessions, &[], &NoTabs, &self.windows);
-        }
+        // Audio-source polling (250 ms WASAPI + ToolHelp snapshots) was retired: naming and
+        // context rely on Outlook calendar, Teams call context, and the assistant instead.
         if self.cfg.call_context
             && self
                 .last_call_ms
@@ -1012,9 +997,7 @@ impl Ctx {
         best
     }
 
-    fn pause(&mut self, t: u64, _session: &mut Session) {
-        let _ = self.poller.pause(t);
-    }
+    fn pause(&mut self, _t: u64, _session: &mut Session) {}
 }
 
 fn unreachable_inputs() -> ContextInputs {

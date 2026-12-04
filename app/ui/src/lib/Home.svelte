@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import type { HomeMeeting, LibraryEntry } from "./types";
   import { detailText, isNow, tiles, whenText } from "./home";
 
@@ -7,6 +8,7 @@
     recent = [],
     canStart = true,
     busy = false,
+    setup,
     onstart,
     onmeeting,
     onresume,
@@ -18,6 +20,8 @@
     recent?: LibraryEntry[];
     canStart?: boolean;
     busy?: boolean;
+    /** First-run model download card shown when no model is installed yet. */
+    setup?: Snippet;
     onstart: () => void;
     onmeeting: (m: HomeMeeting) => void;
     onresume: (e: LibraryEntry) => void;
@@ -31,6 +35,14 @@
 </script>
 
 <section class="home">
+  {#if !canStart && setup}
+    <div class="card">
+      <h2>One quick step first</h2>
+      <p>SprkNotes needs a transcription model to turn speech into text.</p>
+      {@render setup()}
+    </div>
+  {/if}
+
   <div class="card hero">
     <div>
       <h2>Start a new transcript</h2>
@@ -71,7 +83,7 @@
             </div>
             <div class="acts">
               <button class="small" onclick={() => onopen(e)}>Open</button>
-              <button class="small primary" onclick={() => onresume(e)} disabled={busy}>Resume</button>
+              <button class="small primary" onclick={() => onresume(e)} disabled={off}>Resume</button>
             </div>
           </li>
         {/each}

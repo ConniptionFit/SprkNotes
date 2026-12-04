@@ -30,6 +30,7 @@
   let system = $state(prefs.systemOn);
   let lines = $state<Line[]>([]);
   let view = $state<"main" | "settings" | "library">("main");
+  let libraryEntry = $state<LibraryEntry | null>(null);
   // Summarize: the transcript it will use, a pending choice between apps, and a short notice.
   let hasTranscript = $state(false);
   // Home: shown when nothing is running and no transcript is held open on screen. A transcript
@@ -195,8 +196,8 @@
     if (view !== "settings") syncAssistant();
   });
   const askReady = $derived(!!assistant && assistant.enabled && assistant.state === "ready");
-  // The Ask button shows only while the assistant and its Ask feature are on (Settings turns them on).
-  const askAvailable = $derived(!!assistant && assistant.enabled && assistant.features.includes("ask"));
+  // The Ask button shows whenever Ask Sprk is enabled with at least one feature.
+  const askAvailable = $derived(!!assistant && assistant.enabled && assistant.features.length > 0);
   function onAsk() {
     askOpen = !askOpen;
   }
@@ -392,7 +393,16 @@
     </div>
   {/if}
   {#if view === "library"}
-    <Library {api} {notice} onback={() => (view = "main")} onsummarize={(p) => summarize(p)} oncontinue={continueFrom} canContinue={status === "ready"} />
+    <Library
+      {api}
+      {notice}
+      initialEntry={libraryEntry}
+      onopened={() => (libraryEntry = null)}
+      onback={() => (view = "main")}
+      onsummarize={(p) => summarize(p)}
+      oncontinue={continueFrom}
+      canContinue={status === "ready"}
+    />
   {:else if view === "settings"}
     <Settings
       {model}
@@ -413,9 +423,28 @@
       onstart={start}
       onmeeting={startMeeting}
       onresume={continueFrom}
-      onopen={() => (view = "library")}
-      onlibrary={() => (view = "library")}
-    />
+      onopen={(e) => {
+        libraryEntry = e;
+        view = "library";
+      }}
+      onlibrary={() => {
+        libraryEntry = null;
+        view = "library";
+      }}
+    >
+      {#snippet setup()}
+        <ModelDownload
+          compact
+          {model}
+          {progress}
+          {updateAvailable}
+          sessionActive={false}
+          {checkMessage}
+          ondownload={download}
+          oncheck={check}
+        />
+      {/snippet}
+    </Home>
   {:else}
     <TopBar
       bind:name
@@ -503,15 +532,17 @@
       />
     {/if}
   </div>
-  {#if askOpen && assistant?.enabled && view === "main"}
-    <Ask
-      {api}
-      {lines}
-      features={assistant?.features ?? []}
-      status={assistant}
-      onsettings={() => ((askOpen = false), (view = "settings"))}
-      onclose={() => (askOpen = false)}
-    />
+  {#if assistant?.enabled}
+    <div hidden={!askOpen || view !== "main"}>
+      <Ask
+        {api}
+        {lines}
+        features={assistant?.features ?? []}
+        status={assistant}
+        onsettings={() => ((askOpen = false), (view = "settings"))}
+        onclose={() => (askOpen = false)}
+      />
+    </div>
   {/if}
   {#if choose}
     <button class="scrim" aria-label="Close menu" tabindex="-1" onclick={() => (choose = null)}></button>

@@ -9,6 +9,8 @@ export interface AndroidBridge {
 }
 
 interface WakeLockLike {
+  released?: boolean;
+  addEventListener?(type: "release", listener: () => void): void;
   release(): Promise<void>;
 }
 
@@ -31,13 +33,20 @@ export function createKeepAlive(getEnv: () => Env = currentEnv) {
   let asking = false;
 
   async function takeLock() {
-    if (lock || asking || !wantScreen) return;
+    if ((lock && !lock.released) || asking || !wantScreen) return;
+    if (lock?.released) lock = null;
     asking = true;
     try {
       const l = await getEnv().wakeLock?.request("screen");
       if (!l) return;
-      if (wantScreen && !lock) lock = l;
-      else await l.release();
+      if (wantScreen && (!lock || lock.released)) {
+        lock = l;
+        l.addEventListener?.("release", () => {
+          if (lock === l) lock = null;
+        });
+      } else {
+        await l.release();
+      }
     } catch {
       // The screen lock is a convenience; the foreground service is what keeps the microphone.
     } finally {
@@ -65,7 +74,7 @@ export function createKeepAlive(getEnv: () => Env = currentEnv) {
     },
     /** The browser drops a screen lock whenever the page is hidden; take it again on return. */
     refresh() {
-      if (wantScreen && !lock) void takeLock();
+      if (wantScreen && (!lock || lock.released)) void takeLock();
     },
   };
 }

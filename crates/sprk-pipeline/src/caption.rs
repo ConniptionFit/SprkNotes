@@ -270,7 +270,7 @@ impl Stab {
 
 #[derive(Default)]
 struct Lane {
-    buf: Vec<f32>,
+    buf: std::collections::VecDeque<f32>,
     stab: Stab,
     /// What was last sent, so an unchanged line is not sent again.
     last_sent: (String, usize),
@@ -290,7 +290,7 @@ impl Lane {
     }
 
     fn push(&mut self, s: &[f32]) {
-        self.buf.extend_from_slice(s);
+        self.buf.extend(s.iter().copied());
         self.fresh += s.len();
         if self.buf.len() > MAX_SAMPLES {
             let cut = self.buf.len() - MAX_SAMPLES;
@@ -300,7 +300,7 @@ impl Lane {
 
     fn quiet(&self) -> bool {
         let tail = self.buf.len().saturating_sub(RATE / 2);
-        self.buf[tail..].iter().all(|x| x.abs() < SILENCE_PEAK)
+        self.buf.range(tail..).all(|x| x.abs() < SILENCE_PEAK)
     }
 }
 
@@ -441,7 +441,8 @@ impl Captioner {
                 continue;
             }
             let began = Instant::now();
-            let text = engine.transcribe(&lane.buf).map(|segs| {
+            let samples = lane.buf.make_contiguous();
+            let text = engine.transcribe(samples).map(|segs| {
                 segs.into_iter()
                     .map(|s| s.text)
                     .collect::<Vec<_>>()
@@ -450,7 +451,9 @@ impl Captioner {
                     .to_string()
             });
             let cost = began.elapsed().as_millis() as u64;
-            lane.next_at_ms = now_ms + (cost * 2).clamp(BASE_INTERVAL_MS, MAX_INTERVAL_MS);
+            lane.next_at_ms = now_ms
+                .saturating_add(cost)
+                .saturating_add((cost * 2).clamp(BASE_INTERVAL_MS, MAX_INTERVAL_MS));
             if cost > SLOW_MS {
                 self.slow += 1;
             } else {
@@ -475,8 +478,9 @@ impl Captioner {
                 self.on = false;
                 self.mic.reset();
                 self.system.reset();
-                break;
             }
+            // At most one caption decode per tick so Pause/End/levels and the other lane stay responsive.
+            break;
         }
         out
     }
@@ -616,9 +620,12 @@ mod tests {
         let mut e = Counting(0);
         c.push(Source::Mic, &loud(1_000), false);
         c.push(Source::System, &loud(1_000), false);
-        let caps = c.poll(1_000, &mut e, &Speaker::Others);
+        let mut caps = c.poll(1_000, &mut e, &Speaker::Others);
+        assert_eq!(caps.len(), 1, "at most one lane decoded per poll tick");
+        caps.extend(c.poll(1_020, &mut e, &Speaker::Others));
         assert_eq!(caps.len(), 2);
         assert!(caps.iter().any(|c| c.speaker == Speaker::Me));
+        assert!(caps.iter().any(|c| c.speaker == Speaker::Others));
     }
 
     #[test]

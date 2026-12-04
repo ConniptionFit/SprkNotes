@@ -13,13 +13,14 @@ pub const CLAUDE_SCHEME: &str = "claude";
 /// Microsoft 365 Copilot app (the work version, never consumer Copilot) launches from this link.
 pub const COPILOT_SCHEME: &str = "ms-officeapp";
 pub const COPILOT_APP_LINK: &str = "ms-officeapp:";
-/// Other links the Copilot app is known to register. Tried only when no `CopilotTarget` is set.
-pub const COPILOT_ALT_SCHEMES: &[&str] = &["ms-copilot"];
+/// Other links the enterprise Microsoft 365 Copilot app is known to register.
+/// Consumer Copilot (`ms-copilot`) is intentionally excluded (SPEC 9).
+pub const COPILOT_ALT_SCHEMES: &[&str] = &[];
 /// Store package names (the part of the package full name before the first `_`) of the Claude
 /// desktop app, matched case-insensitively.
 pub const CLAUDE_PACKAGES: &[&str] = &["Claude", "AnthropicPBC.Claude"];
-/// Store package names of the Microsoft 365 Copilot app.
-pub const COPILOT_PACKAGES: &[&str] = &["Microsoft.MicrosoftOfficeHub", "Microsoft.Copilot"];
+/// Store package names of the enterprise Microsoft 365 Copilot app (never consumer `Microsoft.Copilot`).
+pub const COPILOT_PACKAGES: &[&str] = &["Microsoft.MicrosoftOfficeHub"];
 
 pub trait Probe {
     /// Is an app registered to open links of this scheme?
@@ -398,13 +399,18 @@ mod tests {
     }
 
     #[test]
-    fn alternate_copilot_link_is_found_and_used() {
+    fn consumer_copilot_is_never_selected() {
         let p = Fake(vec!["ms-copilot"]);
         assert_eq!(
             decide(&available(&p, COPILOT_SCHEME, false, false)),
-            Decision::Run(COPILOT)
+            Decision::Fallback
         );
-        assert_eq!(default_copilot_link(&p), "ms-copilot:");
+        let store_consumer = Pkgs(vec!["Microsoft.Copilot"]);
+        assert_eq!(
+            decide(&available(&store_consumer, COPILOT_SCHEME, false, false)),
+            Decision::Fallback
+        );
+        assert_eq!(default_copilot_link(&p), COPILOT_APP_LINK);
         assert_eq!(default_copilot_link(&Fake(vec![])), COPILOT_APP_LINK);
         assert_eq!(
             default_copilot_link(&Fake(vec![COPILOT_SCHEME])),
@@ -423,8 +429,8 @@ mod tests {
             "Claude"
         ));
         assert!(package_name_matches(
-            "Microsoft.Copilot_1.0_arm64__8wekyb3d8bbwe",
-            "Microsoft.Copilot"
+            "Microsoft.MicrosoftOfficeHub_1.0_arm64__8wekyb3d8bbwe",
+            "Microsoft.MicrosoftOfficeHub"
         ));
     }
 }

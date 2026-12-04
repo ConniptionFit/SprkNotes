@@ -17,7 +17,7 @@ use crate::{AsrError, Engine, Segment};
 pub const MAX_WORDS: usize = 500;
 /// Longest entry kept, in characters.
 pub const MAX_LEN: usize = 64;
-/// Most words in one entry ("Charlie Mertens", "St Louis Park").
+/// Most words in one entry ("Taylor Vance", "Oak Ridge Park").
 pub const MAX_PARTS: usize = 4;
 
 /// Clean a list as typed or as set by policy: one entry per item, trimmed, inner spaces
@@ -437,23 +437,29 @@ impl Corrector {
             .copied()
             .find(|e| last.len() > e.len() && last.ends_with(e))
             .unwrap_or("");
+        let base_keys: Vec<String> = window.iter().map(|w| key(&w.core)).collect();
+        let base_joined: Vec<char> = base_keys.concat().chars().collect();
+        let trimmed = if !ending.is_empty() {
+            let mut tk = base_keys.clone();
+            if let Some(l) = tk.last_mut() {
+                l.pop();
+            }
+            let tj: Vec<char> = tk.concat().chars().collect();
+            Some((tk, tj))
+        } else {
+            None
+        };
         let mut best: Option<(usize, usize, &'static str)> = None;
         for (ti, t) in self.terms.iter().enumerate() {
             let n = t.parts.len();
-            // "Martens's" is compared without its 's, unless the listed word has one itself.
-            let ending = if POSSESSIVE.iter().any(|e| t.text.ends_with(e)) {
-                ""
-            } else {
-                ending
-            };
-            let mut keys: Vec<String> = window.iter().map(|w| key(&w.core)).collect();
-            if !ending.is_empty() {
-                if let Some(l) = keys.last_mut() {
-                    l.pop();
-                }
-            }
-            let joined: Vec<char> = keys.concat().chars().collect();
-            let d = if joined == t.joined {
+            // "Vance's" is compared without its 's, unless the listed word has one itself.
+            let use_trim = !ending.is_empty() && !POSSESSIVE.iter().any(|e| t.text.ends_with(e));
+            let (ending, keys, joined): (&'static str, &[String], &[char]) =
+                match (&trimmed, use_trim) {
+                    (Some((tk, tj)), true) => (ending, tk.as_slice(), tj.as_slice()),
+                    _ => ("", base_keys.as_slice(), base_joined.as_slice()),
+                };
+            let d = if joined == t.joined.as_slice() {
                 // Same letters. One word that differs only in capitals is left alone.
                 if k == 1 && n == 1 {
                     let core = &window[0].core;
@@ -492,7 +498,7 @@ impl Corrector {
                         continue;
                     }
                 }
-                let d = distance(&joined, &t.joined, cap);
+                let d = distance(joined, &t.joined, cap);
                 if d > cap {
                     continue;
                 }
@@ -624,19 +630,19 @@ mod tests {
 
     #[test]
     fn listed_spelling_and_capitals_win_for_names() {
-        let f = fixer(&["Mertens", "Lifespark", "Charlie Mertens"]);
-        assert_eq!(f.fix("ask martens about it"), "ask Mertens about it");
-        assert_eq!(f.fix("welcome to life spark."), "welcome to Lifespark.");
-        assert_eq!(f.fix("Lifesparc staff"), "Lifespark staff");
-        assert_eq!(f.fix("Charlie Martens said so"), "Charlie Mertens said so");
+        let f = fixer(&["Vance", "Northstar", "Taylor Vance"]);
+        assert_eq!(f.fix("ask vanse about it"), "ask Vance about it");
+        assert_eq!(f.fix("welcome to north star."), "welcome to Northstar.");
+        assert_eq!(f.fix("Northstarr staff"), "Northstar staff");
+        assert_eq!(f.fix("Taylor Vanse said so"), "Taylor Vance said so");
         // A possessive keeps its 's.
-        assert_eq!(f.fix("that was Martens's call"), "that was Mertens's call");
+        assert_eq!(f.fix("that was Vanse's call"), "that was Vance's call");
     }
 
     #[test]
     fn ordinary_words_are_never_changed() {
-        let f = fixer(&["metoprolol", "Lifespark", "Mertens", "Lasix", "Haldol"]);
-        let plain = "So I think the lifespan of the meeting notes is about seven days, \
+        let f = fixer(&["metoprolol", "Northstar", "Vance", "Lasix", "Haldol"]);
+        let plain = "So I think the northern part of the meeting notes is about seven days, \
                      and there were others there too. Lots of people, really.";
         assert_eq!(f.fix(plain), plain);
         // Common words one letter from a listed word stay as they are.
@@ -652,10 +658,10 @@ mod tests {
             "lisinopril",
             "atorvastatin",
             "Eliquis",
-            "Lifespark",
-            "Charlie Mertens",
-            "Mertens",
-            "Powers",
+            "Northstar",
+            "Taylor Vance",
+            "Vance",
+            "Bowers",
             "Freshservice",
             "NinjaOne",
             "Okta",
@@ -669,7 +675,7 @@ mod tests {
             The hospital said Medicare covers the elder market, and new tickets \
             go to the ninja team. Power users want more power, and the towers are fine. \
             Our metrics look good; we should eliminate the backlog and elicit feedback. \
-            Charlie said the lists are ready, and the last item is lasers.";
+            Taylor said the lists are ready, and the last item is lasers.";
         assert_eq!(f.fix(talk), talk);
         // The one designed exception: ordinary words that spell a listed name exactly when run
         // together are joined, because speech models often split product names this way.
@@ -703,8 +709,8 @@ mod tests {
         );
         assert_eq!(f.fix(""), "");
         // Words split by a comma are not joined into a name.
-        let f = fixer(&["Lifespark"]);
-        assert_eq!(f.fix("life, spark"), "life, spark");
+        let f = fixer(&["Northstar"]);
+        assert_eq!(f.fix("north, star"), "north, star");
     }
 
     #[test]
@@ -737,12 +743,12 @@ mod tests {
             "",
             "   ",
             "#$%",
-            "Charlie   Mertens",
+            "Taylor   Vance",
             "a/b",
             "one two three four five",
             ":)",
         ]);
-        assert_eq!(got, vec!["metoprolol", "Charlie Mertens", "a b"]);
+        assert_eq!(got, vec!["metoprolol", "Taylor Vance", "a b"]);
         let many: Vec<String> = (0..MAX_WORDS + 20).map(|i| format!("word{i}")).collect();
         assert_eq!(clean(many.iter().map(String::as_str)).len(), MAX_WORDS);
         let long = "x".repeat(MAX_LEN + 1);
@@ -776,11 +782,11 @@ mod tests {
 
     #[test]
     fn admin_and_user_lists_combine() {
-        let admin = vec!["Lifespark".to_string(), "metoprolol".to_string()];
-        let user = vec!["Metoprolol".to_string(), "Mertens".to_string()];
+        let admin = vec!["Northstar".to_string(), "metoprolol".to_string()];
+        let user = vec!["Metoprolol".to_string(), "Vance".to_string()];
         assert_eq!(
             combine(&admin, &user),
-            vec!["Lifespark", "metoprolol", "Mertens"]
+            vec!["Northstar", "metoprolol", "Vance"]
         );
         assert!(combine(&[], &[]).is_empty());
     }

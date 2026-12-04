@@ -8,6 +8,7 @@ use std::path::Path;
 
 pub const MAX_ENTRIES: usize = 64;
 pub const MAX_ENTRY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
@@ -95,32 +96,79 @@ pub fn pack_folder(folder: &Path, out: &Path) -> Result<Manifest, PackError> {
     Ok(manifest)
 }
 
+fn is_windows_reserved(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn flat_name_ok(name: &str) -> bool {
     !name.is_empty()
         && !name.contains(['/', '\\', ':'])
         && name != "."
         && name != ".."
         && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(char::is_control)
+        && !is_windows_reserved(name)
 }
 
-/// Open the zip, block unsafe entries, parse and check `model.json`, apply the allow-list and
-/// signature rules. Hashes of the data files are checked after extraction.
-pub fn verify_pack(pack: &Path, o: &VerifyOptions) -> Result<VerifiedPack, PackError> {
-    let file = std::fs::File::open(pack)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| PackError::Corrupt)?; // partial files fail here
+fn is_symlink_entry<R: Read>(e: &zip::read::ZipFile<'_, R>) -> bool {
+    e.unix_mode().is_some_and(|m| (m & 0o170_000) == 0o120_000)
+}
+
+fn verify_archive<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    o: &VerifyOptions,
+) -> Result<VerifiedPack, PackError> {
     if zip.len() > MAX_ENTRIES {
         return Err(PackError::UnsafeEntry);
     }
     let mut manifest_bytes = None;
     let mut sig_bytes = None;
     let mut names = Vec::new();
+    let mut seen_lower = std::collections::HashSet::new();
+    let mut total_declared = 0u64;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i).map_err(|_| PackError::Corrupt)?;
         let name = e.name().to_string();
-        if e.is_dir() || e.enclosed_name().is_none() || !flat_name_ok(&name) {
+        if e.is_dir() || is_symlink_entry(&e) || e.enclosed_name().is_none() || !flat_name_ok(&name)
+        {
+            return Err(PackError::UnsafeEntry);
+        }
+        if !seen_lower.insert(name.to_ascii_lowercase()) {
             return Err(PackError::UnsafeEntry);
         }
         if e.size() > MAX_ENTRY_BYTES {
+            return Err(PackError::TooLarge);
+        }
+        total_declared = total_declared
+            .checked_add(e.size())
+            .ok_or(PackError::TooLarge)?;
+        if total_declared > MAX_TOTAL_BYTES {
             return Err(PackError::TooLarge);
         }
         match name.as_str() {
@@ -164,33 +212,78 @@ pub fn verify_pack(pack: &Path, o: &VerifyOptions) -> Result<VerifiedPack, PackE
     })
 }
 
-/// Extract into `dest` (an empty or new folder), then check every file hash.
-pub fn extract_pack(pack: &Path, dest: &Path) -> Result<(), PackError> {
-    let file = std::fs::File::open(pack)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|_| PackError::Corrupt)?;
+fn extract_archive<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    dest: &Path,
+) -> Result<(), PackError> {
+    if zip.len() > MAX_ENTRIES {
+        return Err(PackError::UnsafeEntry);
+    }
     std::fs::create_dir_all(dest)?;
+    let mut seen_lower = std::collections::HashSet::new();
+    let mut total_copied = 0u64;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i).map_err(|_| PackError::Corrupt)?;
         let name = e.name().to_string();
-        if e.is_dir() || e.enclosed_name().is_none() || !flat_name_ok(&name) {
+        if e.is_dir() || is_symlink_entry(&e) || e.enclosed_name().is_none() || !flat_name_ok(&name)
+        {
+            return Err(PackError::UnsafeEntry);
+        }
+        if !seen_lower.insert(name.to_ascii_lowercase()) {
             return Err(PackError::UnsafeEntry);
         }
         let declared_size = e.size();
         if declared_size > MAX_ENTRY_BYTES {
             return Err(PackError::TooLarge);
         }
+        let remaining = MAX_TOTAL_BYTES.saturating_sub(total_copied);
+        let limit = MAX_ENTRY_BYTES.min(remaining);
         let mut out = std::fs::File::create(dest.join(&name))?;
         // Never trust the header size: copy at most the limit and compare.
-        let copied = std::io::copy(&mut (&mut e).take(MAX_ENTRY_BYTES + 1), &mut out)
+        let copied = std::io::copy(&mut (&mut e).take(limit + 1), &mut out)
             .map_err(|_| PackError::Corrupt)?;
-        if copied > MAX_ENTRY_BYTES {
+        if copied > limit {
             return Err(PackError::TooLarge);
         }
+        total_copied = total_copied
+            .checked_add(copied)
+            .ok_or(PackError::TooLarge)?;
         out.sync_all()?;
     }
     let text = std::fs::read_to_string(dest.join("model.json"))?;
     Manifest::from_json(&text)?.verify_files(dest)?;
     Ok(())
+}
+
+/// Open the zip, block unsafe entries, parse and check `model.json`, apply the allow-list and
+/// signature rules. Hashes of the data files are checked after extraction.
+pub fn verify_pack(pack: &Path, o: &VerifyOptions) -> Result<VerifiedPack, PackError> {
+    let file = std::fs::File::open(pack)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| PackError::Corrupt)?; // partial files fail here
+    verify_archive(&mut zip, o)
+}
+
+/// Extract into `dest` (an empty or new folder), then check every file hash.
+pub fn extract_pack(pack: &Path, dest: &Path) -> Result<(), PackError> {
+    let file = std::fs::File::open(pack)?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| PackError::Corrupt)?;
+    extract_archive(&mut zip, dest)
+}
+
+/// Verify and extract from a single open file handle (eliminates verify-to-extract TOCTOU).
+/// `before_extract` runs after manifest verification and before writing any bytes to `dest`.
+pub fn verify_and_extract_pack(
+    pack: &Path,
+    dest: &Path,
+    o: &VerifyOptions,
+    before_extract: impl FnOnce(&VerifiedPack) -> Result<(), String>,
+) -> Result<VerifiedPack, Result<String, PackError>> {
+    let file = std::fs::File::open(pack).map_err(|e| Err(PackError::Io(e)))?;
+    let mut zip = zip::ZipArchive::new(file).map_err(|_| Err(PackError::Corrupt))?;
+    let verified = verify_archive(&mut zip, o).map_err(Err)?;
+    before_extract(&verified).map_err(Ok)?;
+    extract_archive(&mut zip, dest).map_err(Err)?;
+    Ok(verified)
 }
 
 /// Return a copy of `pack` with `model.sig` added or replaced (`sprkctl model sign`).

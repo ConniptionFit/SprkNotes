@@ -159,10 +159,17 @@ pub fn on_main_event(app: &AppHandle, event: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         if let Some(w) = app.get_webview_window("main") {
-            let _ = w.hide();
+            if tray_available(app) {
+                let _ = w.hide();
+            } else {
+                let _ = w.minimize();
+            }
         }
         sync_mini(app);
         return;
+    }
+    if matches!(event, WindowEvent::Focused(true)) {
+        crate::warm::ensure(app);
     }
     if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
         sync_mini(app);
@@ -342,6 +349,7 @@ fn act(app: &AppHandle, id: &str) {
             std::thread::spawn(move || {
                 // End first so the transcript is finalized; committed lines are already on disk.
                 let _ = crate::end_session_blocking(&app.state::<crate::AppState>());
+                app.state::<crate::assistant::Assistant>().shutdown();
                 app.exit(0);
             });
         }
@@ -386,6 +394,10 @@ pub fn main_away(app: &AppHandle) -> bool {
 
 pub fn mic_prompt_up(app: &AppHandle) -> bool {
     app.state::<Shell>().mic_prompt.load(Ordering::SeqCst)
+}
+
+pub fn mic_prompt_enabled(app: &AppHandle) -> bool {
+    !app.state::<Shell>().mic_prompt_off.load(Ordering::SeqCst)
 }
 
 /// The question as the mini shows it.
@@ -648,7 +660,6 @@ pub fn captions_wanted(app: &AppHandle) -> (bool, bool) {
 }
 
 /// True when a system tray icon exists, so Close may hide to it instead of minimizing.
-#[allow(dead_code)]
 pub fn tray_available(app: &AppHandle) -> bool {
     !app.state::<Shell>().no_tray.load(Ordering::Relaxed)
 }

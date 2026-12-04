@@ -37,11 +37,12 @@ test("custom words are a list that adds to the person's own and is never a start
   const s = A.SETTINGS.find((x) => x.key === "CustomWords");
   assert.equal(s.type, "list");
   assert.ok(!s.start);
-  const c = [{ key: "CustomWords", mode: "lock", value: "metoprolol\n\nCharlie Mertens" }];
+  const c = [{ key: "CustomWords", mode: "lock", value: "metoprolol\n\nTaylor Vance" }];
   assert.deepEqual(A.validate(c), []);
-  assert.equal(A.packed(c, "lock"), "CustomWords=metoprolol|Charlie Mertens");
-  assert.match(A.policyScript(c), /Name = 'CustomWords'; Kind = 'MultiString'; Value = \[string\[\]\]@\('metoprolol', 'Charlie Mertens'\)/);
+  assert.equal(A.packed(c, "lock"), "CustomWords=metoprolol|Taylor Vance");
+  assert.match(A.policyScript(c), /Name = 'CustomWords'; Kind = 'MultiString'; Value = \[string\[\]\]@\('metoprolol', 'Taylor Vance'\)/);
   assert.equal(A.validate([{ key: "CustomWords", mode: "start", value: "metoprolol" }]).length, 1);
+  assert.equal(A.validate([{ key: "TranscriptsRoot", mode: "lock", value: "D:\\Transcripts\\" }]).length, 1);
 });
 
 test("packed values and the msiexec line keep variables as written", () => {
@@ -73,7 +74,7 @@ test("the SYSTEM script can write policy.json in a locked-down folder", () => {
     { key: "TranscriptsRoot", mode: "lock", value: "%OneDrive%\\Notes" },
     { key: "CommitDelaySeconds", mode: "lock", value: "7" },
     { key: "LiveCaptions", mode: "start", value: "1" },
-    { key: "UpdatePublicKeys", mode: "lock", value: "ssh-ed25519 A\nssh-ed25519 B" },
+    { key: "UpdatePublicKeys", mode: "lock", value: "ssh-ed25519 A\n\nssh-ed25519 B" },
   ];
   const json = JSON.parse(A.policyJson(c));
   assert.deepEqual(json.settings.TranscriptsRoot, { value: "%OneDrive%\\Notes", locked: true });
@@ -83,8 +84,10 @@ test("the SYSTEM script can write policy.json in a locked-down folder", () => {
 
   const file = A.policyScript(c, { target: "file" });
   assert.doesNotMatch(file, /Registry64/);
+  assert.match(file, /Assert-NoReparse/);
+  assert.match(file, /ReparsePoint/);
   assert.match(file, /SetAccessRuleProtection\(\$true, \$false\)/);
-  assert.match(file, /\/setowner '\*S-1-5-32-544'/);
+  assert.match(file, /\/L \/setowner '\*S-1-5-32-544'/);
   assert.match(file, /S-1-5-32-545'; Rights = 'ReadAndExecute'/);
   assert.match(file, /UTF8Encoding\(\$false\)/);
   // The JSON sits in a literal here-string, so nothing in it is expanded by PowerShell.
@@ -104,5 +107,7 @@ test("the user script installs per user with the starting values baked in", () =
   assert.match(s, /\$Tag = 'v1'/);
   assert.match(s, /IsSystem/);
   assert.match(s, /SHA256SUMS/);
+  assert.match(s, /Parse-Ver/);
+  assert.match(s, /\^v\\d\+\\.\\d\+\\.\\d\+\$/);
   assert.doesNotMatch(s, /ALLUSERS/);
 });

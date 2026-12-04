@@ -3,6 +3,8 @@ on:
   pull_request:
   push:
     branches: [main]
+permissions:
+  contents: read
 # A new push to a branch or PR cancels its still-running older run, so stale runs never queue up.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -27,6 +29,20 @@ jobs:
       - run: node --test tools/admin-form/settings.test.mjs
       - run: . "$HOME/.cargo/env" && scripts/check-assistant-deps.sh
       - run: . "$HOME/.cargo/env" && scripts/bump-version.sh --check
+  ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/ui/package-lock.json
+      - working-directory: app/ui
+        run: |
+          npm ci
+          npm test
+          npm run build
   # The llama.cpp helper compiles C++ (slow), so it is its own job and its own workspace.
   assistant-engine:
     runs-on: ubuntu-latest

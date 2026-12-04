@@ -179,4 +179,10 @@
   input:checked + .track { background: var(--accent); border-color: transparent; }
   input:checked + .track::after { transform: translateX(20px); background: var(--on-accent); }
   .switch:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 13px; }
+  @media (forced-colors: active) {
+    .track { forced-color-adjust: none; background: Canvas; border: 1px solid ButtonText; }
+    .track::after { background: ButtonText; }
+    input:checked + .track { background: Highlight; border-color: Highlight; }
+    input:checked + .track::after { background: HighlightText; }
+  }
 </style>

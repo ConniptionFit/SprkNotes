@@ -49,18 +49,26 @@ impl Sessions {
     }
 
     pub fn is_running(&self) -> bool {
-        self.host.lock().map(|h| h.is_some()).unwrap_or(false)
+        self.host
+            .lock()
+            .map(|h| h.as_ref().is_some_and(|x| !x.is_finished()))
+            .unwrap_or(false)
     }
 
     /// Like [`Self::is_running`], but cautious: unreadable state counts as running. For steps that
     /// must never happen mid-session (installing an update or a model, moving files).
     pub fn busy(&self) -> bool {
-        self.host.lock().map(|h| h.is_some()).unwrap_or(true)
+        self.host
+            .lock()
+            .map(|h| h.as_ref().is_some_and(|x| !x.is_finished()))
+            .unwrap_or(true)
     }
 
     /// The file the running session writes to, if any.
     pub fn live_path(&self) -> Option<PathBuf> {
-        self.host.lock().ok()?.as_ref()?.path()
+        let g = self.host.lock().ok()?;
+        let h = g.as_ref().filter(|x| !x.is_finished())?;
+        h.path()
     }
 
     /// Note which transcript the Library has open (None: none).

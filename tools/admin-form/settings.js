@@ -53,6 +53,8 @@
     { key: "ModelDownload", group: "Models", type: "bool", label: "Allow model downloads", help: "Off removes the Download model button and all model network use." },
     { key: "ModelUpdateCheck", group: "Models", type: "bool", label: "Check for newer models", help: "Look for a newer speech model at launch." },
     { key: "ModelIndexUrl", group: "Models", type: "url", label: "Model index address", help: "https address of an internal mirror's models-index.json." },
+    { key: "PinnedModel", group: "Models", type: "text", label: "Pinned transcription model", help: "id@version or bare id to force for transcription." },
+    { key: "AllowUserModels", group: "Models", type: "bool", label: "Allow user-installed models", help: "Allow models in the user folder when admin policy is present." },
     { key: "RequireSignedModels", group: "Models", type: "bool", label: "Require signed models", help: "Refuse model packs without a trusted signature." },
     { key: "ModelPublicKeys", group: "Models", type: "list", label: "Model signing keys", help: "One allowed_signers line per line." },
     { key: "AllowedModelHashes", group: "Models", type: "list", label: "Allowed model hashes", help: "SHA-256 of model.json, one per line." },
@@ -118,8 +120,12 @@
       }
       if (s.type === "enum" && !s.options.includes(v)) errors.push(`${s.label}: pick one of ${s.options.join(", ")}.`);
       if (s.type === "url" && !/^https:\/\//i.test(v)) errors.push(`${s.label}: must start with https://.`);
-      if (s.type === "path" && !(/^[A-Za-z]:\\/.test(v) || /^\\\\/.test(v) || /^%[A-Za-z0-9_()]+%/.test(v))) {
-        errors.push(`${s.label}: use a full path such as D:\\Transcripts or %OneDrive%\\Transcripts.`);
+      if (s.type === "path") {
+        if (!(/^[A-Za-z]:\\/.test(v) || /^\\\\/.test(v) || /^%[A-Za-z0-9_()]+%/.test(v))) {
+          errors.push(`${s.label}: use a full path such as D:\\Transcripts or %OneDrive%\\Transcripts.`);
+        } else if (v.endsWith("\\") && !/^[A-Za-z]:\\$/.test(v)) {
+          errors.push(`${s.label}: remove the trailing backslash.`);
+        }
       }
     }
     return errors;
@@ -196,9 +202,20 @@
       "'@",
       "$dir = Join-Path $env:ProgramData 'SprkNotes'",
       "$file = Join-Path $dir 'policy.json'",
-      "New-Item -ItemType Directory -Force -Path $dir | Out-Null",
+      "function Assert-NoReparse([string]$Path) {",
+      "  if (Test-Path -LiteralPath $Path) {",
+      "    $item = Get-Item -LiteralPath $Path -Force",
+      "    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {",
+      "      throw \"Refusing to write policy through a link or junction at $Path.\"",
+      "    }",
+      "  }",
+      "}",
+      "Assert-NoReparse $dir",
+      "if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }",
+      "Assert-NoReparse $dir",
       "function Lock-Path([string]$Path, [bool]$Folder) {",
-      "  & icacls.exe $Path /setowner '*S-1-5-32-544' /C /Q | Out-Null",
+      "  Assert-NoReparse $Path",
+      "  & icacls.exe $Path /L /setowner '*S-1-5-32-544' /C /Q | Out-Null",
       "  if ($LASTEXITCODE -ne 0) { throw \"Could not make Administrators the owner of $Path.\" }",
       "  $sec = if ($Folder) { New-Object Security.AccessControl.DirectorySecurity } else { New-Object Security.AccessControl.FileSecurity }",
       "  $sec.SetAccessRuleProtection($true, $false)   # no inherited entries, so Users can't add files",
@@ -216,8 +233,12 @@
       "  (Get-Item -LiteralPath $Path -Force).SetAccessControl($sec)",
       "}",
       "Lock-Path $dir $true",
+      "Assert-NoReparse $file",
+      "$tmp = Join-Path $dir ('policy.' + [Guid]::NewGuid().ToString('N') + '.tmp')",
+      "[IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))",
+      "Lock-Path $tmp $false",
       "if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force }",
-      "[IO.File]::WriteAllText($file, $json, (New-Object Text.UTF8Encoding($false)))",
+      "Move-Item -LiteralPath $tmp -Destination $file -Force",
       "Lock-Path $file $false",
       "Write-Output 'SprkNotes policy: wrote policy.json.'",
     ];
@@ -279,21 +300,35 @@
       "function Say($m) { \"$(Get-Date -Format s) $m\" | Tee-Object -FilePath $log -Append | Write-Output }",
       "$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }",
       "$cpu = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }",
+      "function Parse-Ver([string]$v) {",
+      "  $s = $v -replace '^v', ''",
+      "  if ($s -match '^(\\d+)\\.(\\d+)\\.(\\d+)(?:-(alpha|beta)\\.(\\d+))?$') {",
+      "    $rank = switch ($Matches[4]) { 'alpha' { 0 } 'beta' { 1 } default { 2 } }",
+      "    $pre = if ($Matches[5]) { [int]$Matches[5] } else { 0 }",
+      "    return [Tuple]::Create([int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $rank, $pre)",
+      "  }",
+      "  return $null",
+      "}",
       "",
       "if ($Folder) {",
-      "  $msi = Get-ChildItem -Path $Folder -Filter \"SprkNotes_*_$cpu.msi\" | Sort-Object Name | Select-Object -Last 1",
+      "  $msi = Get-ChildItem -Path $Folder -Filter \"SprkNotes_*_$cpu.msi\" |",
+      "    ForEach-Object { $k = if ($_.Name -match '^SprkNotes_(.+)_(x64|arm64)\\.msi$') { Parse-Ver $Matches[1] } else { $null }; if ($k) { [PSCustomObject]@{ File = $_; Key = $k } } } |",
+      "    Sort-Object Key | Select-Object -Last 1",
       "  if (-not $msi) { Say \"No $cpu MSI in $Folder.\"; exit 2 }",
-      "  $msiPath = $msi.FullName",
+      "  $msiPath = $msi.File.FullName",
       "} else {",
       "  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
       "  $api = \"https://api.github.com/repos/$Repo/releases\"",
       "  $headers = @{ 'User-Agent' = 'SprkNotes-installer'; 'Accept' = 'application/vnd.github+json' }",
       "  if ($Tag) { $release = Invoke-RestMethod -Headers $headers -Uri \"$api/tags/$Tag\" }",
       "  else {",
-      "    $ok = { param($t) switch ($Channel) { 'alpha' { $true } 'beta' { $t -notmatch '-alpha' } default { $t -notmatch '-' } } }",
+      "    $ok = { param($t) switch ($Channel) { 'alpha' { $t -match '^v\\d+\\.\\d+\\.\\d+(?:-(alpha|beta)\\.\\d+)?$' } 'beta' { $t -match '^v\\d+\\.\\d+\\.\\d+(?:-beta\\.\\d+)?$' } default { $t -match '^v\\d+\\.\\d+\\.\\d+$' } } }",
       "    # Assigned first: Windows PowerShell 5.1 passes a JSON array down a pipe as one item.",
-      "    $all = Invoke-RestMethod -Headers $headers -Uri \"${api}?per_page=30\"",
-      "    $release = $all | Where-Object { -not $_.draft -and (& $ok $_.tag_name) } | Select-Object -First 1",
+      "    $all = Invoke-RestMethod -Headers $headers -Uri \"${api}?per_page=100\"",
+      "    $best = $all | Where-Object { -not $_.draft -and (& $ok $_.tag_name) -and ($_.assets | Where-Object { $_.name -like \"SprkNotes_*_$cpu.msi\" }) } |",
+      "      ForEach-Object { $k = Parse-Ver $_.tag_name; if ($k) { [PSCustomObject]@{ Rel = $_; Key = $k } } } |",
+      "      Sort-Object Key | Select-Object -Last 1",
+      "    $release = if ($best) { $best.Rel } else { $null }",
       "  }",
       "  if (-not $release) { Say \"No $Channel release found in $Repo.\"; exit 3 }",
       "  $asset = $release.assets | Where-Object { $_.name -like \"SprkNotes_*_$cpu.msi\" } | Select-Object -First 1",

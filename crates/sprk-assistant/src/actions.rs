@@ -127,10 +127,14 @@ fn verified(item: &ActionItem, evidence: &Evidence, provided: &[u64]) -> bool {
         claim.push(' ');
         claim.push_str(d);
     }
-    if let Owner::Named(n) = &item.owner {
-        claim.push_str(&format!(" {n} will"));
+    if evidence.check(&claim, &item.cites, provided).is_err() {
+        return false;
     }
-    evidence.check(&claim, &item.cites, provided).is_ok()
+    match &item.owner {
+        Owner::Me => evidence.has_speaker(&item.cites, "Me"),
+        Owner::Named(n) => evidence.name_supported(n, &item.cites),
+        Owner::Unknown => true,
+    }
 }
 
 /// Reply lines that may hold an item: marked list lines, and bare `ACTION: ...` lines (some models

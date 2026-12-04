@@ -13,20 +13,20 @@
   --surface-2: #efedf4;
   --border: #e2dfea;
   --text: #3a373d;
-  --muted: #6c687a;
+  --muted: #5c586b;
   --accent: #573e8a;
   --accent-hover: #4a3376;
   --accent-soft: #ece8f4;
   --on-accent: #ffffff;
   --me: #1f5fa8;
   --me-soft: #e6f0fb;
-  --others: #b4470c;
+  --others: #a33d08;
   --others-soft: #fbece2;
-  --live: #d6453d;
+  --live: #c4302b;
   --ok: #2e9e5b;
   --caution: #e0a100;
   --on-light: #1c1a24;
-  --ok-text: #1b7a43;
+  --ok-text: #146c3a;
   --error-text: #b3261e;
   --warn: #8a5a00;
   --warn-soft: #fbf0d4;
@@ -119,4 +119,6 @@ html.mini-view, html.mini-view body { background: transparent; overflow: hidden;
   button, input, .pane, .chip, .mini { border: 1px solid ButtonText; }
   button:disabled { border-color: GrayText; color: GrayText; }
   .primary { background: ButtonFace; }
+  progress, .track, .bar { border: 1px solid CanvasText; }
+  .fill { forced-color-adjust: none; background: Highlight; }
 }

@@ -1,6 +1,6 @@
 //! Commit buffer (SPEC 4.4): finalized segments wait a configurable delay (default 6 s,
 //! 3 to 15 s) for dedupe and merge, then commit in timestamp order. Flush on pause, end, panic.
-use crate::dedupe::{is_bleed, DEFAULT_THRESHOLD};
+use crate::dedupe::{is_bleed_with, DEFAULT_THRESHOLD};
 use crate::rules::{drop_fillers, merge_fragments, split_long};
 use crate::Segment;
 
@@ -37,6 +37,8 @@ pub struct CommitBuffer {
     /// Me lines dropped as bleed since the last `take_dropped`, so the live view can remove
     /// the row it already showed for them. Transient: never written or logged.
     dropped: Vec<Segment>,
+    /// Whether overlapping soft/filler Me lines are dropped as speaker bleed (disabled on headsets).
+    soft_bleed: bool,
 }
 
 impl CommitBuffer {
@@ -47,7 +49,12 @@ impl CommitBuffer {
             pending: Vec::new(),
             remote_history: Vec::new(),
             dropped: Vec::new(),
+            soft_bleed: true,
         }
+    }
+
+    pub fn set_soft_bleed(&mut self, on: bool) {
+        self.soft_bleed = on;
     }
 
     pub fn push(&mut self, seg: Segment) {
@@ -93,6 +100,11 @@ impl CommitBuffer {
     }
 
     fn finish(&mut self, mut batch: Vec<Segment>, now_ms: u64) -> Vec<Segment> {
+        if batch.is_empty() {
+            self.remote_history
+                .retain(|s| s.end_ms + REMOTE_HISTORY_MS >= now_ms);
+            return Vec::new();
+        }
         batch.sort_by_key(|s| (s.start_ms, s.end_ms));
         // Remote evidence for dedupe: committed history plus everything still waiting.
         let remote: Vec<Segment> = self
@@ -104,8 +116,10 @@ impl CommitBuffer {
             .cloned()
             .collect();
         let thr = self.cfg.dedupe_threshold;
-        let (bleed, batch): (Vec<Segment>, Vec<Segment>) =
-            batch.into_iter().partition(|s| is_bleed(s, &remote, thr));
+        let soft = self.soft_bleed;
+        let (bleed, batch): (Vec<Segment>, Vec<Segment>) = batch
+            .into_iter()
+            .partition(|s| is_bleed_with(s, &remote, thr, soft));
         self.dropped.extend(bleed);
         let batch = drop_fillers(batch, self.cfg.drop_fillers);
         let batch = merge_fragments(batch);

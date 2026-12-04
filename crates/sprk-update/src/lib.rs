@@ -179,7 +179,7 @@ pub struct Source {
 }
 
 impl Source {
-    /// `https://git.pwrs.dev/powers/sprknotes` or `https://github.com/owner/repo`. github.com is
+    /// `https://git.example.invalid/org/sprknotes` or `https://github.com/owner/repo`. github.com is
     /// recognised by host; anything else is treated as Forgejo (Gitea API) unless `provider`
     /// says otherwise.
     pub fn parse(url: &str, provider: Option<&str>) -> Result<Source, UpdateError> {
@@ -422,6 +422,31 @@ pub fn verify_download(update: &Update, bytes: &[u8]) -> Result<(), UpdateError>
     Ok(())
 }
 
+/// Stream a downloaded installer from disk to verify size and SHA-256 without buffering the
+/// entire package in memory.
+pub fn verify_download_file(update: &Update, path: &std::path::Path) -> Result<(), UpdateError> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|_| UpdateError::Checksum)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|_| UpdateError::Checksum)?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > update.size {
+            return Err(UpdateError::Checksum);
+        }
+        hasher.update(&buf[..n]);
+    }
+    if total != update.size || hex::encode(hasher.finalize()) != update.sha256 {
+        return Err(UpdateError::Checksum);
+    }
+    Ok(())
+}
+
 // ---------- tests ----------
 
 /// The command line that installs an update and starts the app again ("Update now"). It runs in
@@ -512,11 +537,11 @@ mod tests {
 
     #[test]
     fn sources_parse_and_reject_junk() {
-        let s = Source::parse("https://git.pwrs.dev/powers/sprknotes", None).unwrap();
+        let s = Source::parse("https://git.example.invalid/org/sprknotes", None).unwrap();
         assert_eq!(s.provider, Provider::Forgejo);
         assert_eq!(
             s.releases_url(),
-            "https://git.pwrs.dev/api/v1/repos/powers/sprknotes/releases?limit=50"
+            "https://git.example.invalid/api/v1/repos/org/sprknotes/releases?limit=50"
         );
         let g = Source::parse("https://github.com/acme/sprknotes.git", None).unwrap();
         assert_eq!(g.provider, Provider::Github);
@@ -528,7 +553,7 @@ mod tests {
         assert!(e
             .releases_url()
             .starts_with("https://ghe.corp.example/api/v3/repos/acme/app"));
-        assert!(Source::parse("http://git.pwrs.dev/a/b", None).is_err());
+        assert!(Source::parse("http://git.example.invalid/a/b", None).is_err());
         assert!(Source::parse("https://user@host/a/b", None).is_err());
         assert!(Source::parse("https://host/a", None).is_err());
         assert!(Source::parse("https://host/a/b/c", None).is_err());
@@ -536,7 +561,7 @@ mod tests {
         assert!(Source::parse("https://host/a/b", Some("svn")).is_err());
     }
 
-    const SRC: &str = "https://git.pwrs.dev/powers/sprknotes";
+    const SRC: &str = "https://git.example.invalid/org/sprknotes";
 
     fn world(sk: Option<&SigningKey>, tamper: bool) -> (Fake, Vec<u8>) {
         let msi = b"msi-bytes".to_vec();

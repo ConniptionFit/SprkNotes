@@ -229,8 +229,14 @@ pub fn library_open_folder(app: AppHandle, folder: String) -> Result<(), String>
     if !dir.is_dir() {
         return Err("That folder no longer exists.".into());
     }
+    let canon_root =
+        std::fs::canonicalize(&root).map_err(|_| "The transcripts folder could not be opened.")?;
+    let canon_dir = std::fs::canonicalize(&dir).map_err(|_| "That folder no longer exists.")?;
+    if !canon_dir.starts_with(&canon_root) {
+        return Err("That folder is not in the library.".into());
+    }
     let mut l = ShellLauncher::default();
-    if l.open_url(&dir.to_string_lossy()) {
+    if l.open_url(&canon_dir.to_string_lossy()) {
         Ok(())
     } else {
         Err("File Explorer could not be opened.".into())

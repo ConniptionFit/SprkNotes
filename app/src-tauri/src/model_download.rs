@@ -33,10 +33,6 @@ fn emit_assistant(app: &AppHandle, p: Progress) {
     let _ = app.emit("assistant-model-download", p);
 }
 
-fn env_dir(var: &str) -> Option<std::path::PathBuf> {
-    std::env::var_os(var).map(std::path::PathBuf::from)
-}
-
 fn index_url(p: &AppPolicy) -> String {
     download::index_url(p, DEFAULT_INDEX_URL)
 }
@@ -98,28 +94,68 @@ pub fn check_now(p: &AppPolicy) -> Result<UpdateInfo, String> {
 pub fn check_now(p: &AppPolicy) -> Result<UpdateInfo, String> {
     check(&crate::net_unix::Https, p)
 }
+
+#[cfg(windows)]
+fn fetch_index_now(p: &AppPolicy) -> Result<remote::Index, String> {
+    remote::fetch_index(&crate::net::WinHttp, &index_url(p)).map_err(|e| friendly(&e))
+}
+
+#[cfg(not(windows))]
+fn fetch_index_now(p: &AppPolicy) -> Result<remote::Index, String> {
+    remote::fetch_index(&crate::net_unix::Https, &index_url(p)).map_err(|e| friendly(&e))
+}
+
 /// Silent check at launch. Failure is silent (offline, blocked, server down): the user simply
-/// sees no update notice. Emits `model-update` only when something is available.
+/// sees no update notice. Fetches `models-index.json` once and checks both transcription and
+/// any installed assistant tiers.
 pub fn launch_check(app: AppHandle, p: AppPolicy) {
     if !update_check_allowed(&p) {
         return;
     }
     std::thread::spawn(move || {
-        if let Ok(info) = check_now(&p) {
-            if info.available {
-                let _ = app.emit("model-update", info);
-            }
+        use tauri::Manager;
+        if app.state::<crate::AppState>().busy() {
+            return;
+        }
+        let Ok(index) = fetch_index_now(&p) else {
+            return;
+        };
+        let roots = crate::models::roots();
+        let (b, m, u) = (
+            roots
+                .bundled
+                .filter(|d| d.is_dir())
+                .map(|d| ModelStore::new(d, StoreKind::Bundled)),
+            roots
+                .machine
+                .map(|d| ModelStore::new(d, StoreKind::Machine)),
+            roots.user.map(|d| ModelStore::new(d, StoreKind::User)),
+        );
+        let refs: Vec<&ModelStore> = [&b, &m, &u].into_iter().flatten().collect();
+        let packs: Vec<PackInfo> = remote::pending(&index, &refs)
+            .into_iter()
+            .map(|u| PackInfo {
+                id: u.id,
+                version: u.version,
+                installed: u.installed,
+            })
+            .collect();
+        if !packs.is_empty() {
+            let _ = app.emit(
+                "model-update",
+                UpdateInfo {
+                    available: true,
+                    packs,
+                },
+            );
         }
         // Ask Sprk: only for a size the user already has, never to pull a new multi-GB pack.
+        let installed_assistant = assistant_status(&p).installed;
         for tier in ["titles", "light", "standard"] {
-            let have = assistant_status(&p)
-                .installed
-                .iter()
-                .any(|i| i.tier == tier);
-            if !have {
+            if !installed_assistant.iter().any(|i| i.tier == tier) {
                 continue;
             }
-            if let Ok(info) = assistant_check_now(&p, tier) {
+            if let Ok(info) = assistant_check_index(&index, &p, tier) {
                 if info.available {
                     let _ = app.emit("assistant-model-update", info);
                     break;
@@ -157,7 +193,7 @@ static ASSISTANT_BUSY: AtomicBool = AtomicBool::new(false);
 fn assistant_stores() -> Vec<ModelStore> {
     let roots = sprk_assistant::runtime::pack_roots(
         crate::models::user_data_dir().as_deref(),
-        env_dir("ProgramData").as_deref(),
+        sprk_config::program_data_dir().as_deref(),
     );
     roots
         .into_iter()
@@ -224,19 +260,18 @@ fn assistant_user_store() -> Option<ModelStore> {
     })
 }
 
-/// Network check for a newer pack of `tier`. No download.
-pub fn assistant_check(f: &dyn Fetcher, p: &AppPolicy, tier: &str) -> Result<UpdateInfo, String> {
-    if !download_allowed(p) {
-        return Err(friendly(&RemoteError::Disabled));
-    }
+fn assistant_check_index(
+    index: &remote::Index,
+    p: &AppPolicy,
+    tier: &str,
+) -> Result<UpdateInfo, String> {
     let tier = wanted_tier(p, tier);
-    let index = remote::fetch_index(f, &index_url(p)).map_err(|e| friendly(&e))?;
     let Some(user) = assistant_user_store() else {
         return Err("No user data folder is available.".into());
     };
     // A pack in the machine folder counts as installed too.
     let mut packs = Vec::new();
-    if let Some(u) = remote::pending_assistant(&index, &user, tier) {
+    if let Some(u) = remote::pending_assistant(index, &user, tier) {
         let machine_has = assistant_stores().iter().any(|s| {
             s.list()
                 .iter()
@@ -254,6 +289,15 @@ pub fn assistant_check(f: &dyn Fetcher, p: &AppPolicy, tier: &str) -> Result<Upd
         available: !packs.is_empty(),
         packs,
     })
+}
+
+/// Network check for a newer pack of `tier`. No download.
+pub fn assistant_check(f: &dyn Fetcher, p: &AppPolicy, tier: &str) -> Result<UpdateInfo, String> {
+    if !download_allowed(p) {
+        return Err(friendly(&RemoteError::Disabled));
+    }
+    let index = remote::fetch_index(f, &index_url(p)).map_err(|e| friendly(&e))?;
+    assistant_check_index(&index, p, tier)
 }
 
 /// Download and install the assistant pack for `tier`. Blocking; run on a worker thread.
@@ -286,7 +330,22 @@ pub fn assistant_install(
     let id = format!("{}@{}", entry.id, entry.version);
     let app2 = app.clone();
     let name = id.clone();
+    let mut last_emit = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_secs(1))
+        .unwrap_or_else(std::time::Instant::now);
+    let mut last_pct: Option<u64> = None;
     let mut progress = move |done: u64, total: Option<u64>| {
+        let pct = total
+            .filter(|t| *t > 0)
+            .map(|t| done.min(t).saturating_mul(100) / t);
+        let due = pct != last_pct
+            || last_emit.elapsed() >= std::time::Duration::from_millis(150)
+            || total.is_some_and(|t| done >= t);
+        if !due {
+            return;
+        }
+        last_pct = pct;
+        last_emit = std::time::Instant::now();
         emit_assistant(
             &app2,
             Progress {

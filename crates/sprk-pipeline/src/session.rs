@@ -210,7 +210,9 @@ impl Session {
         }
         stream.enabled = on;
         if on {
-            stream.vad = (self.make_vad)();
+            if !stream.vad.reset() {
+                stream.vad = (self.make_vad)();
+            }
             stream.fed = 0;
             stream.base_ms = now_ms;
         } else if self.state == State::Running {
@@ -364,6 +366,9 @@ impl Session {
 
     /// Commit whatever has aged past the delay. Call about once a second.
     pub fn tick(&mut self, now_ms: u64) -> Result<Vec<Segment>, SessionError> {
+        if let Some(e) = &self.echo {
+            self.commit.set_soft_bleed(e.bleed_detected());
+        }
         let settled = self.settled_ms(now_ms);
         let ready = self.commit.drain_ready_before(now_ms, settled);
         self.write(&ready)?;
@@ -397,6 +402,9 @@ impl Session {
 
     /// Release speech still held by the VADs and commit everything (pause, end, panic).
     fn drain_all(&mut self, now_ms: u64) -> Result<Vec<Segment>, SessionError> {
+        if let Some(e) = &self.echo {
+            self.commit.set_soft_bleed(e.bleed_detected());
+        }
         self.flush_echo();
         let u = self.mic.vad.flush();
         let b = self.mic.base_ms;
@@ -427,8 +435,12 @@ impl Session {
         if self.state != State::Paused {
             return Ok(());
         }
-        self.mic.vad = (self.make_vad)();
-        self.system.vad = (self.make_vad)();
+        if !self.mic.vad.reset() {
+            self.mic.vad = (self.make_vad)();
+        }
+        if !self.system.vad.reset() {
+            self.system.vad = (self.make_vad)();
+        }
         self.mic.fed = 0;
         self.system.fed = 0;
         self.mic.base_ms = now_ms;
