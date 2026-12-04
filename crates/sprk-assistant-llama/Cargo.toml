@@ -1,7 +1,7 @@
 [package]
 name = "sprk-assistant-llama"
 description = "The llama.cpp adapter and helper binary for the assistant (ADR-009). Built on its own: it compiles C++"
-version = "0.2.0-alpha.16"
+version = "0.2.1-alpha.1"
 edition = "2021"
 license = "MIT"
 
